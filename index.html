@@ -112,40 +112,60 @@ function lineup(abbr, slots, want) {
   });
 }
 
+let queue = [], banner = null;
 function apply(s) {
-  if (s.id === S.id && s.playId && s.playId !== S.playId) {
-    const kind = s.result;
-    anim = { t: performance.now(), from: S.yard, to: s.yard, us: S.base === "ball", play: s.play,
-      type: /field goal/i.test(kind) ? "fg" : /incomplet/i.test(kind) ? "miss"
-        : /pass|recept/i.test(kind) ? "pass" : "run", good: s.fg };
+  const same = s.id === S.id;
+  const du = same ? s.us - S.us : 0, dt = same ? s.them - S.them : 0, pts = Math.max(du, dt);
+  const fresh = same && s.playId && s.playId !== S.playId;
+  if (fresh || pts > 0) {
+    const all = s.result + " " + s.play;
+    const scorer = pts > 0 ? du > dt : null;
+    const off = scorer ?? S.base === "ball";
+    const two = /two.?point|2.?pt/i.test(all), td = pts >= 6;
+    const base = { from: S.yard, to: s.yard, us: off, play: s.play };
+    const kind = /pass|recept/i.test(all) ? "pass" : "run";
+    if (td) queue.push({ ...base, to: off ? 100 : 0, type: off === (S.base === "ball") ? kind : "run",
+      call: "TOUCHDOWN" });
+    if (two || pts === 8 || (pts === 2 && /conversion/i.test(all))) {
+      const good = pts === 2 || pts === 8;
+      queue.push({ ...base, from: off ? 98 : 2, to: good ? (off ? 101 : -1) : (off ? 98 : 2),
+        type: /pass/i.test(all.split(/two.?point|\(/i).pop()) ? "pass" : "run",
+        label: "2-POINT TRY", call: good ? "2 POINTS" : "NO GOOD" });
+    } else if (!td && (pts === 3 || /field goal/i.test(s.result))) {
+      const good = pts === 3 || /field goal good/i.test(s.result);
+      queue.push({ ...base, type: "fg", good, label: "FIELD GOAL TRY", call: good ? "FIELD GOAL" : "NO GOOD" });
+    } else if (!td && fresh) {
+      queue.push({ ...base, type: /incomplet/i.test(s.result) ? "miss" : kind });
+    }
   }
   S = s;
   if (S.opp) { logo(S.opp); loadRoster(S.opp).catch(() => {}); }
 }
 async function poll() {
-  clearTimeout(timer);
   if (demo !== null) return;
+  clearTimeout(timer);
   try {
     await loadRoster("PIT").catch(() => {});
     const s = await fetchState();
     if (demo !== null) return;
     apply(s);
-  } catch (e) { S = { ...S, note: "Can't reach scores, retrying" }; }
+  } catch (e) { if (demo !== null) return; S = { ...S, note: "Can't reach scores, retrying" }; }
   timer = setTimeout(poll, S.live ? 10000 : 60000);
 }
 const DEMO = [["ball",25,0,0,"Kickoff"],["ball",48,0,0,"Pass Reception"],["ball",55,0,0,"Rush"],
-  ["towel",100,7,0,"Passing Touchdown"],["curtain",70,7,0,"Kickoff"],["curtain",48,7,0,"Pass Reception"],
-  ["curtain",48,7,0,"Pass Incompletion"],["fall",0,7,7,"Rushing Touchdown"],["ball",72,7,7,"Kickoff"],["ball",72,10,7,"Field Goal Good"]];
+  ["towel",100,6,0,"Passing Touchdown"],["towel",98,8,0,"Two Point Pass"],["curtain",70,8,0,"Kickoff"],["curtain",48,8,0,"Pass Reception"],
+  ["fall",0,8,6,"Rushing Touchdown"],["fall",0,8,7,"Extra Point Good"],["ball",72,8,7,"Kickoff"],["towel",72,11,7,"Field Goal Good"]];
 function step() {
+  if (demo % DEMO.length === 0) S.id = null;
   const [pose, yard, us, them, result] = DEMO[demo % DEMO.length];
   apply({ id: "demo", playId: ++demo, opp: "CAR", pose, yard, us, them, result, live: true, clock: "DEMO",
     base: pose === "curtain" || pose === "fall" ? "curtain" : "ball", fg: /Good/.test(result),
     note: "Demo", play: result === "Pass Reception" && pose === "ball"
       ? "Sample: W.Howard pass short right to D.Metcalf for 23 yards" : "Sample play, not a real game." });
-  timer = setTimeout(step, 6000);
+  timer = setTimeout(step, 7600);
 }
 document.getElementById("demo").onclick = e => {
-  clearTimeout(timer); react = anim = null; S.id = null;
+  clearTimeout(timer); react = anim = banner = null; queue = []; S.id = null;
   if (demo === null) { demo = 0; e.target.textContent = "Back to live"; step(); }
   else { demo = null; e.target.textContent = "Watch demo"; poll(); }
 };
@@ -210,8 +230,12 @@ function frame(t) {
   for (const x of [40, 680]) { limb(x, 570, x, 640, 7, "#ffd21f"); limb(x, 500, x, 570, 6, "#ffd21f"); limb(x - 30, 570, x + 30, 570, 6, "#ffd21f"); limb(x - 30, 500, x - 30, 570, 6, "#ffd21f"); limb(x + 30, 500, x + 30, 570, 6, "#ffd21f"); limb(x, 570, x, 640, 7, "#ffd21f"); }
 
   // k runs 0 to 1 over one play: set, throw or handoff, then advance
+  if (anim && t - anim.t >= 3500) anim = null;
+  if (!anim && queue.length) anim = { ...queue.shift(), t };
   let k = anim ? (t - anim.t) / 3500 : 1;
-  if (k >= 1) { anim = null; k = 1; }
+  if (anim?.call && !anim.called && k > (anim.type === "fg" ? .78 : .7)) {
+    anim.called = true; banner = { text: anim.call, t, us: anim.us };
+  }
   const usOff = anim ? anim.us : S.base !== "curtain", dir = usOff ? 1 : -1;
   const spot = 100 + clamp(anim ? anim.from : S.yard, 0, 100) * 5.2, end = 100 + clamp(anim ? anim.to : S.yard, 0, 100) * 5.2;
   const run = anim && anim.type !== "fg" ? smooth((k - .55) / .45) : 0;
@@ -219,7 +243,7 @@ function frame(t) {
   const play = anim?.play || S.play;
   const td = play.match(/^(.+?) \d+ Yd pass from (.+?)(?: \(|$)/);
   const want = [], wr = td?.[1] || find(play, "pass .*?to " + NAME), rb = find(play, NAME + " (?:left|right|up the middle)");
-  want[9] = td?.[2] || find(play, NAME + " (?:pass|scrambles)"); want[10] = rb; want[7] = wr;
+  want[9] = anim?.type === "fg" ? find(play, "^(.+?) \\d+ (?:Yd|yard) [Ff]ield") : td?.[2] || find(play, NAME + " (?:pass|scrambles)"); want[10] = rb; want[7] = wr;
   const off = lineup(usOff ? "PIT" : S.opp, OFF, want), def = lineup(usOff ? S.opp : "PIT", DEF, []);
   const catchX = anim?.type === "pass" ? end : spot + dir * 90, catchY = 340;
   let ball = [los - dir * 16, 570];
@@ -238,6 +262,13 @@ function frame(t) {
         }
         if (offense && i === 10 && anim.type === "run") { x = los - dir * 145 * (1 - smooth((k - .15) / .3)); y = 604 - 70 * run; }
       }
+      if (anim?.type === "fg") {
+        if (offense) {
+          if (i >= 6 && i <= 8) { x = los - dir * 24; y = 570 + [-156, 208, 156][i - 6]; }
+          if (i === 9) { x = los - dir * 80; y = 588; }
+          if (i === 10) { const step = smooth(k / .25); x = los - dir * (125 - 40 * step); y = 640 - 62 * step; }
+        } else x = los + dir * (i < 4 ? 24 : i < 7 ? 60 : 110);
+      }
       x = clamp(x, 24, 696);
       const nx = m.x + (x - m.x) * (1 - Math.exp(-7 * dt)), ny = m.y + (y - m.y) * (1 - Math.exp(-7 * dt));
       m.speed = Math.hypot(nx - m.x, ny - m.y) / (dt || 1); m.x = nx; m.y = ny;
@@ -249,8 +280,8 @@ function frame(t) {
     const f = clamp((k - .25) / .3, 0, 1);
     if (anim.type === "run") ball = [o[10].x + dir * 10, o[10].y - 2];
     else if (anim.type === "fg") {
-      const g = clamp((k - .25) / .6, 0, 1), goal = usOff ? (anim.good ? 680 : 640) : (anim.good ? 40 : 80);
-      ball = [spot + (goal - spot) * g, 570 - 40 * g - Math.sin(g * Math.PI) * 240];
+      const g = clamp((k - .28) / .5, 0, 1), goal = usOff ? 680 : 40, hold = spot - dir * 74;
+      ball = [hold + (goal - hold) * g, 586 + ((anim.good ? 530 : 440) - 586) * g - Math.sin(g * Math.PI) * 230];
     } else if (k < .55 || anim.type === "miss") {
       const tx = anim.type === "miss" ? catchX + dir * 40 : o[7].x, ty = anim.type === "miss" ? catchY + 30 : o[7].y;
       ball = [qb.x + (tx - qb.x) * f, qb.y + (ty - qb.y) * f - Math.sin(f * Math.PI) * 150];
@@ -264,6 +295,14 @@ function frame(t) {
       scorer === null || anim ? "" : us === scorer ? "towel" : "fall", t, label));
   if (scorer === null || anim) football(ball[0], ball[1], anim ? k * 20 : 0);
 
+  if (anim?.label && !anim.called) text(anim.label, 360, 190, 34, "#fff");
+  if (banner && t - banner.t < 3200) {
+    const on = Math.floor((t - banner.t) / 220) % 2 === 0;
+    const bg = banner.text === "NO GOOD" ? "#a11" : on ? "#ffb612" : "#fff";
+    box(0, 250, 720, 130, bg);
+    const size = banner.text.length > 9 ? 84 : 96;
+    text(banner.text, 360, 348, size, bg === "#a11" ? "#fff" : "#101010");
+  }
   box(0, 1012, 720, 5, "#ffb612");
   text(anim ? "" : S.result, 360, 1058, 28, "#ffb612");
   let line = "", y = 1100;
