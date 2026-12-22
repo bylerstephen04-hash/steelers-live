@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>Steelers Live</title>
+<style>
+html,body{margin:0;height:100%;background:#101010}
+body{box-sizing:border-box;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+canvas{flex:1;min-height:0;width:100%;object-fit:contain}
+button{margin:8px auto;padding:10px 28px;font:bold 16px monospace;background:#ffb612;color:#101010;border:0}
+</style>
+</head>
+<body>
+<canvas id="c" width="720" height="1200"></canvas>
+<button id="demo">Watch demo</button>
+<script>
+const API = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/";
+const ctx = document.getElementById("c").getContext("2d");
+ctx.canvas.width = 1440; ctx.canvas.height = 2400; ctx.scale(2, 2);
+const get = async u => { const r = await fetch(u, { cache: "no-store" }); if (!r.ok) throw Error(r.status); return r.json(); };
+const isPit = c => c.team.abbreviation === "PIT";
+const rosters = {}, colors = { PIT: "#151515" };
+let S = { opp: "", us: 0, them: 0, yard: 0, pose: "run", base: "ball", note: "Loading", play: "", result: "" };
+let anim = null, react = null, demo = null, timer, last = 0;
+const logos = {};
+function logo(a) {
+  if (!logos[a]) { logos[a] = new Image(); logos[a].src = `https://a.espncdn.com/i/teamlogos/nfl/500/${a.toLowerCase()}.png`; }
+  return logos[a];
+}
+async function loadRoster(a) {
+  if (!a || (rosters[a] && Date.now() - rosters[a].at < 6 * 36e5)) return;
+  const d = await get(API + `teams/${a.toLowerCase()}/roster`);
+  const list = d.athletes.flatMap(g => g.items);
+  rosters[a] = { at: Date.now(), list };
+  if (a !== "PIT" && d.team?.color) colors[a] = "#" + d.team.color;
+}
+// Move on at midnight after game day (at least 5 hours after kickoff)
+function switchAt(date) {
+  const night = new Date(date); night.setHours(24, 0, 0, 0);
+  return Math.max(night.getTime(), new Date(date).getTime() + 5 * 36e5);
+}
+
+async function fetchState() {
+  const url = API + "teams/pit/schedule?seasontype=";
+  const events = (await get(url + 2)).events || [];
+  events.push(...await get(url + 3).then(d => d.events || []).catch(() => []));
+  const game = events.filter(e => Date.now() < switchAt(e.date))
+    .sort((a, b) => new Date(a.date) - new Date(b.date))[0];
+  if (!game) return { ...S, note: "No game scheduled" };
+  const live = (await get(API + "scoreboard")).events.find(e => e.id === game.id);
+  const comp = (live || game).competitions[0];
+  const me = comp.competitors.find(isPit), foe = comp.competitors.find(c => !isPit(c));
+  const st = (live || comp).status || { type: { state: "pre" } }, state = st.type.state;
+  const s = { id: game.id, opp: foe.team.abbreviation, pose: "run", base: "ball", play: "", result: "",
+    us: Number(me.score?.value ?? me.score) || 0, them: Number(foe.score?.value ?? foe.score) || 0 };
+
+  if (state === "pre") {
+    s.yard = 105 * Math.max(0, Math.min(1, 1 - (new Date(game.date) - Date.now()) / 6048e5));
+    s.note = new Date(game.date).toLocaleString([], { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
+    s.result = "Next up: " + s.opp;
+  } else if (state === "post") {
+    s.yard = 105; s.note = "Final";
+    s.pose = s.us > s.them ? "towel" : s.us < s.them ? "fall" : "run";
+    s.result = s.us > s.them ? "Steelers win" : s.us < s.them ? "Steelers lose" : "Tie";
+  } else {
+    const sit = comp.situation || {}, old = S.id === s.id ? S : null, last = sit.lastPlay;
+    s.live = true;
+    s.clock = (st.period > 4 ? "OT " : "Q" + st.period + " ") + st.displayClock;
+    s.note = sit.downDistanceText || st.type.shortDetail;
+    const [side, n] = (sit.possessionText || "").split(" ");
+    s.yard = n ? (side === "PIT" ? +n : 100 - +n) : side === "50" ? 50 : old ? old.yard : 50;
+    s.base = !sit.possession ? (old ? old.base : "ball")
+      : String(sit.possession) === String(me.team.id || me.id) ? "ball" : "curtain";
+    s.pose = s.base;
+    s.play = last?.text || old?.play || "";
+    s.playId = last?.id || last?.text || old?.playId;
+    s.result = last?.type?.text ? last.type.text + (last.statYardage ? `: ${last.statYardage} yds` : "") : old?.result || "";
+    s.fg = /field goal good/i.test(last?.type?.text || "");
+    if (old && (s.us > old.us || s.them > old.them))
+      react = { pose: s.us > old.us ? "towel" : "fall", until: Date.now() + 45000 };
+  }
+  return s;
+}
+
+// Slot: [position pattern, yards behind the line in px, lane]
+const OFF = [["^C$",22,0],["G",22,-52],["G",22,52],["T|OL",22,-104],["T|OL",22,104],["TE",26,160],
+  ["WR",22,-320],["WR",34,-230],["WR",22,310],["QB",90,0],["RB|HB|FB",145,34]];
+const DEF = [["DT|NT",22,-28],["DT|NT",22,28],["DE",22,-88],["DE",22,88],["LB",78,-110],["LB",82,0],["LB",78,110],
+  ["CB",34,-320],["CB",34,310],["S",150,-120],["S",150,120]];
+const NAME = "([A-Z][a-z]*\\.\\s?[A-Z][A-Za-z'\\-]+)";
+const find = (play, re) => (play.match(new RegExp(re)) || [])[1];
+const named = (p, n) => {
+  if (!p || !n) return false;
+  const last = (p.lastName || "").replace(/ (Jr\.|Sr\.|II|III|IV)$/, "");
+  if (p.fullName === n || p.displayName === n) return true;
+  const [f, l] = n.split(/\.\s?/);
+  return last === l && (p.firstName || "").replace(/\./g, "").startsWith(f);
+};
+const seen = new Set(); // players already named in a play get picked first
+
+function lineup(abbr, slots, want) {
+  const list = rosters[abbr]?.list || [], used = new Set();
+  const out = slots.map((_, i) => { const p = list.find(p => named(p, want[i])); if (p) { used.add(p); seen.add(p); } return p; });
+  return slots.map(([pos], i) => {
+    const fits = p => !used.has(p) && new RegExp(pos).test(p.position?.abbreviation);
+    const p = out[i] || [...seen].find(p => list.includes(p) && fits(p)) || list.find(fits);
+    used.add(p);
+    return { num: p?.jersey || "", name: (p?.lastName || "").toUpperCase() };
+  });
+}
+
+function apply(s) {
+  if (s.id === S.id && s.playId && s.playId !== S.playId) {
+    const kind = s.result;
+    anim = { t: performance.now(), from: S.yard, to: s.yard, us: S.base === "ball", play: s.play,
+      type: /field goal/i.test(kind) ? "fg" : /incomplet/i.test(kind) ? "miss"
+        : /pass|recept/i.test(kind) ? "pass" : "run", good: s.fg };
+  }
+  S = s;
+  if (S.opp) { logo(S.opp); loadRoster(S.opp).catch(() => {}); }
+}
+async function poll() {
+  clearTimeout(timer);
+  if (demo !== null) return;
+  try {
+    await loadRoster("PIT").catch(() => {});
+    const s = await fetchState();
+    if (demo !== null) return;
+    apply(s);
+  } catch (e) { S = { ...S, note: "Can't reach scores, retrying" }; }
+  timer = setTimeout(poll, S.live ? 10000 : 60000);
+}
+const DEMO = [["ball",25,0,0,"Kickoff"],["ball",48,0,0,"Pass Reception"],["ball",55,0,0,"Rush"],
+  ["towel",100,7,0,"Passing Touchdown"],["curtain",70,7,0,"Kickoff"],["curtain",48,7,0,"Pass Reception"],
+  ["curtain",48,7,0,"Pass Incompletion"],["fall",0,7,7,"Rushing Touchdown"],["ball",72,7,7,"Kickoff"],["ball",72,10,7,"Field Goal Good"]];
+function step() {
+  const [pose, yard, us, them, result] = DEMO[demo % DEMO.length];
+  apply({ id: "demo", playId: ++demo, opp: "CAR", pose, yard, us, them, result, live: true, clock: "DEMO",
+    base: pose === "curtain" || pose === "fall" ? "curtain" : "ball", fg: /Good/.test(result),
+    note: "Demo", play: result === "Pass Reception" && pose === "ball"
+      ? "Sample: W.Howard pass short right to D.Metcalf for 23 yards" : "Sample play, not a real game." });
+  timer = setTimeout(step, 6000);
+}
+document.getElementById("demo").onclick = e => {
+  clearTimeout(timer); react = anim = null; S.id = null;
+  if (demo === null) { demo = 0; e.target.textContent = "Back to live"; step(); }
+  else { demo = null; e.target.textContent = "Watch demo"; poll(); }
+};
+
+const box = (x, y, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(x, y, w, h); };
+function text(t, x, y, size, col) {
+  ctx.font = `bold ${size}px system-ui, sans-serif`; ctx.fillStyle = col; ctx.textAlign = "center"; ctx.fillText(t, x, y);
+}
+function oval(x, y, rx, ry, col, a = 0) { ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, a, 0, 7); ctx.fill(); }
+function limb(x1, y1, x2, y2, w, col) {
+  ctx.strokeStyle = col; ctx.lineWidth = w; ctx.lineCap = "round"; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+}
+const football = (x, y, a = 0) => { oval(x, y, 11, 7, "#7b4019", a); limb(x - 4, y, x + 4, y, 1.5, "#fff"); };
+
+function player(m, who, us, dir, mood, t, label) {
+  const jersey = us ? colors.PIT : colors[S.opp] || "#1b6fb5", trim = us ? "#ffb612" : "#e8e8e8";
+  ctx.save(); ctx.translate(m.x, m.y);
+  oval(0, 25, 17, 5, "#0004");
+  if (mood === "fall") { ctx.translate(0, 14); ctx.rotate(-dir * 1.45); }
+  const swing = Math.sin(t / 90 + m.seed) * Math.min(1, m.speed / 60) * 9;
+  for (const [hip, foot] of [[-5, -6 - swing], [5, 6 + swing]]) {
+    limb(hip, 6, foot, 17, 8, trim); limb(foot, 17, foot, 23, 5, jersey);
+    oval(foot + dir * 3, 24, 6, 3, "#111");
+  }
+  const up = mood === "towel", hy = up ? -24 : 5;
+  limb(-12, -8, -18 + swing / 2, hy, 6, "#b57b52"); limb(12, -8, 18 - swing / 2, hy, 6, "#b57b52");
+  for (const [x, y] of [[-18 + swing / 2, hy], [18 - swing / 2, hy]]) oval(x, y, 4, 4, "#eee");
+  oval(0, -9, 17, 8, jersey); box(-11, -10, 22, 18, jersey);
+  limb(-15, -9, -12, -4, 3, trim); limb(15, -9, 12, -4, 3, trim);
+  box(-11, 6, 22, 3, "#111");
+  text(who.num, 0, 4, 15, "#fff");
+  oval(0, -22, 10, 10, us ? "#ffb612" : jersey); limb(0, -31, 0, -24, 3, trim);
+  limb(dir * 4, -18, dir * 12, -18, 2, "#ccc"); limb(dir * 4, -15, dir * 11, -15, 2, "#ccc");
+  if (up) { const w = Math.sin(t / 100 + m.seed) * 8; limb(18, -24, 18 + w, -42, 11, us ? "#ffd21f" : trim); }
+  ctx.restore();
+  if (label && who.name) {
+    ctx.font = "bold 13px system-ui, sans-serif";
+    const w = ctx.measureText(who.name).width + 8;
+    box(m.x - w / 2, m.y + 29, w, 16, "#000a"); text(who.name, m.x, m.y + 41, 13, "#fff");
+  }
+}
+
+const teams = [true, false].map(() => Array.from({ length: 11 }, (_, i) => ({ x: 360, y: 570, speed: 0, seed: i * 1.7 })));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = k => { k = clamp(k, 0, 1); return k * k * (3 - 2 * k); };
+
+function frame(t) {
+  const dt = Math.min(.05, (t - last) / 1000); last = t;
+  const pose = react && Date.now() < react.until ? react.pose : S.pose;
+  box(0, 0, 720, 1200, "#101010");
+  const show = (a, x) => { const i = a && logo(a); if (i && i.complete && i.naturalWidth) ctx.drawImage(i, x, 20, 90, 90); };
+  show("PIT", 14); show(S.opp, 616);
+  text(S.us, 160, 88, 60, "#ffb612"); text(S.them, 560, 88, 60, "#fff");
+  text(S.live ? S.clock : S.note, 360, 62, S.live ? 34 : 26, "#fff");
+  if (S.live) text(S.note, 360, 106, 22, "#ffb612");
+  for (let i = 0; i < 10; i++) box(100 + i * 52, 140, 52, 860, i % 2 ? "#2c8a39" : "#339a42");
+  box(0, 140, 100, 860, "#222"); box(620, 140, 100, 860, colors[S.opp] || "#1b6fb5");
+  for (let i = 0; i <= 10; i++) {
+    box(99 + i * 52, 140, 2, 860, "#fffc");
+    if (i % 10) text(i <= 5 ? i * 10 : 100 - i * 10, 100 + i * 52, 985, 20, "#fff");
+  }
+  for (const x of [40, 680]) { limb(x, 570, x, 640, 7, "#ffd21f"); limb(x, 500, x, 570, 6, "#ffd21f"); limb(x - 30, 570, x + 30, 570, 6, "#ffd21f"); limb(x - 30, 500, x - 30, 570, 6, "#ffd21f"); limb(x + 30, 500, x + 30, 570, 6, "#ffd21f"); limb(x, 570, x, 640, 7, "#ffd21f"); }
+
+  // k runs 0 to 1 over one play: set, throw or handoff, then advance
+  let k = anim ? (t - anim.t) / 3500 : 1;
+  if (k >= 1) { anim = null; k = 1; }
+  const usOff = anim ? anim.us : S.base !== "curtain", dir = usOff ? 1 : -1;
+  const spot = 100 + clamp(anim ? anim.from : S.yard, 0, 100) * 5.2, end = 100 + clamp(anim ? anim.to : S.yard, 0, 100) * 5.2;
+  const run = anim && anim.type !== "fg" ? smooth((k - .55) / .45) : 0;
+  const los = spot + (end - spot) * run;
+  const play = anim?.play || S.play;
+  const td = play.match(/^(.+?) \d+ Yd pass from (.+?)(?: \(|$)/);
+  const want = [], wr = td?.[1] || find(play, "pass .*?to " + NAME), rb = find(play, NAME + " (?:left|right|up the middle)");
+  want[9] = td?.[2] || find(play, NAME + " (?:pass|scrambles)"); want[10] = rb; want[7] = wr;
+  const off = lineup(usOff ? "PIT" : S.opp, OFF, want), def = lineup(usOff ? S.opp : "PIT", DEF, []);
+  const catchX = anim?.type === "pass" ? end : spot + dir * 90, catchY = 340;
+  let ball = [los - dir * 16, 570];
+
+  teams.forEach((team, side) => {
+    const offense = side === 0, us = offense === usOff, slots = offense ? OFF : DEF;
+    team.forEach((m, i) => {
+      const [, depth, lane] = slots[i];
+      let x = los + (offense ? -depth : depth) * dir, y = 570 + lane;
+      if (anim && k > .15) {
+        const go = smooth((k - .15) / .4);
+        if (offense && i >= 6 && i <= 8) x += dir * 90 * go;
+        if (offense && i === 7 && (anim.type === "pass" || anim.type === "miss")) {
+          x = spot - dir * depth + (catchX - spot + dir * depth) * go + (end - catchX) * run;
+          y += (catchY - y) * go;
+        }
+        if (offense && i === 10 && anim.type === "run") { x = los - dir * 145 * (1 - smooth((k - .15) / .3)); y = 604 - 70 * run; }
+      }
+      x = clamp(x, 24, 696);
+      const nx = m.x + (x - m.x) * (1 - Math.exp(-7 * dt)), ny = m.y + (y - m.y) * (1 - Math.exp(-7 * dt));
+      m.speed = Math.hypot(nx - m.x, ny - m.y) / (dt || 1); m.x = nx; m.y = ny;
+    });
+  });
+
+  const [o, d] = teams, qb = o[9];
+  if (anim && k > .15) {
+    const f = clamp((k - .25) / .3, 0, 1);
+    if (anim.type === "run") ball = [o[10].x + dir * 10, o[10].y - 2];
+    else if (anim.type === "fg") {
+      const g = clamp((k - .25) / .6, 0, 1), goal = usOff ? (anim.good ? 680 : 640) : (anim.good ? 40 : 80);
+      ball = [spot + (goal - spot) * g, 570 - 40 * g - Math.sin(g * Math.PI) * 240];
+    } else if (k < .55 || anim.type === "miss") {
+      const tx = anim.type === "miss" ? catchX + dir * 40 : o[7].x, ty = anim.type === "miss" ? catchY + 30 : o[7].y;
+      ball = [qb.x + (tx - qb.x) * f, qb.y + (ty - qb.y) * f - Math.sin(f * Math.PI) * 150];
+    } else ball = [o[7].x + dir * 10, o[7].y - 2];
+  }
+
+  const scorer = pose === "towel" ? true : pose === "fall" ? false : null;
+  [...o.map((m, i) => [m, off[i], usOff, i === 7 || i >= 9]), ...d.map((m, i) => [m, def[i], !usOff])]
+    .sort((a, b) => a[0].y - b[0].y)
+    .forEach(([m, who, us, label]) => player(m, who, us, us ? 1 : -1,
+      scorer === null || anim ? "" : us === scorer ? "towel" : "fall", t, label));
+  if (scorer === null || anim) football(ball[0], ball[1], anim ? k * 20 : 0);
+
+  box(0, 1012, 720, 5, "#ffb612");
+  text(anim ? "" : S.result, 360, 1058, 28, "#ffb612");
+  let line = "", y = 1100;
+  ctx.font = "bold 22px system-ui, sans-serif";
+  for (const word of S.play.split(" ")) {
+    if (ctx.measureText(line + word).width > 670) { text(line, 360, y, 22, "#fff"); line = ""; y += 30; }
+    line += word + " ";
+  }
+  text(line, 360, y, 22, "#fff");
+  requestAnimationFrame(frame);
+}
+
+// Keep the screen on while watching, where the browser allows it
+const awake = () => navigator.wakeLock?.request("screen").catch(() => {});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { awake(); if (demo === null) poll(); } });
+document.addEventListener("click", awake);
+awake(); poll(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
