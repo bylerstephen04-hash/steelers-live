@@ -10,12 +10,13 @@
 html,body{margin:0;height:100%;background:#101010}
 body{box-sizing:border-box;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 canvas{flex:1;min-height:0;width:100%;object-fit:contain}
-button{margin:6px auto;padding:9px 26px;font:bold 16px system-ui,sans-serif;background:#ffb612;color:#101010;border:0;border-radius:20px}
+nav{display:flex;justify-content:center;gap:10px}
+button{margin:6px 0;padding:9px 26px;font:bold 16px system-ui,sans-serif;background:#ffb612;color:#101010;border:0;border-radius:20px}
 </style>
 </head>
 <body>
 <canvas id="c" width="720" height="1340"></canvas>
-<button id="demo">Watch demo</button>
+<nav><button id="replay">Watch last play</button><button id="demo">Watch demo</button></nav>
 <script>
 const API = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/";
 const ctx = document.getElementById("c").getContext("2d");
@@ -79,6 +80,7 @@ async function fetchState() {
     s.playId = last?.id || last?.text || old?.playId;
     s.result = last?.type?.text ? last.type.text + (last.statYardage ? `: ${last.statYardage} yds` : "") : old?.result || "";
     s.fg = /field goal good/i.test(last?.type?.text || "");
+    s.yards = last?.statYardage || 0;
     if (old && (s.us > old.us || s.them > old.them))
       react = { pose: s.us > old.us ? "towel" : "fall", until: Date.now() + 45000 };
   }
@@ -112,35 +114,63 @@ function lineup(abbr, slots, want) {
   });
 }
 
-let queue = [], banner = null;
+let queue = [], banner = null, lastItems = [];
+const playType = all => /punt/i.test(all) ? "punt" : /incomplet/i.test(all) ? "miss" : /pass|recept/i.test(all) ? "pass" : "run";
 function apply(s) {
   const same = s.id === S.id;
   const du = same ? s.us - S.us : 0, dt = same ? s.them - S.them : 0, pts = Math.max(du, dt);
   const fresh = same && s.playId && s.playId !== S.playId;
+  if (!same) lastItems = [];
   if (fresh || pts > 0) {
     const all = s.result + " " + s.play;
     const scorer = pts > 0 ? du > dt : null;
     const off = scorer ?? S.base === "ball";
     const two = /two.?point|2.?pt/i.test(all), td = pts >= 6;
-    const base = { from: S.yard, to: s.yard, us: off, play: s.play };
-    const kind = /pass|recept/i.test(all) ? "pass" : "run";
-    if (td) queue.push({ ...base, to: off ? 100 : 0, type: off === (S.base === "ball") ? kind : "run",
-      call: "TOUCHDOWN" });
+    const flag = /penalty/i.test(all);
+    const base = { from: S.yard, to: s.yard, us: off, play: s.play, result: s.result };
+    const kick = (from, good, label, call) => ({ ...base, from, to: from, type: "fg", good, label, call: good ? call : "NO GOOD" });
+    const items = [];
+    if (td) items.push({ ...base, to: off ? 100 : 0, type: off === (S.base === "ball") && /pass|recept/i.test(all) ? "pass" : "run",
+      call: "TOUCHDOWN", flag });
     if (two || pts === 8 || (pts === 2 && /conversion/i.test(all))) {
       const good = pts === 2 || pts === 8;
-      queue.push({ ...base, from: off ? 98 : 2, to: good ? (off ? 101 : -1) : (off ? 98 : 2),
+      items.push({ ...base, from: off ? 98 : 2, to: good ? (off ? 101 : -1) : (off ? 98 : 2),
         type: /pass/i.test(all.split(/two.?point|\(/i).pop()) ? "pass" : "run",
         label: "2-POINT TRY", call: good ? "2 POINTS" : "NO GOOD" });
+    } else if (pts === 7 || pts === 1 || (pts === 6 && /kick failed/i.test(all)) || (!pts && /extra point/i.test(s.result))) {
+      const good = pts === 7 || pts === 1;
+      items.push(kick(off ? 85 : 15, good, "EXTRA POINT", "EXTRA POINT"));
     } else if (!td && (pts === 3 || /field goal/i.test(s.result))) {
-      const good = pts === 3 || /field goal good/i.test(s.result);
-      queue.push({ ...base, type: "fg", good, label: "FIELD GOAL TRY", call: good ? "FIELD GOAL" : "NO GOOD" });
-    } else if (!td && fresh) {
-      queue.push({ ...base, type: /incomplet/i.test(s.result) ? "miss" : kind });
+      items.push(kick(S.yard, pts === 3 || /field goal good/i.test(s.result), "FIELD GOAL TRY", "FIELD GOAL"));
+    } else if (!td) {
+      const type = /^penalty/i.test(s.result) ? "flag" : playType(all);
+      items.push({ ...base, type, flag, label: type === "punt" ? "PUNT" : undefined });
     }
+    queue.push(...items);
+    lastItems = items;
   }
   S = s;
   if (S.opp) { logo(S.opp); loadRoster(S.opp).catch(() => {}); }
 }
+
+// Replays the latest play; if the page just opened, rebuild it from the play text
+function replay() {
+  let items = lastItems;
+  if (!items.length && S.live && S.play) {
+    const us = S.base === "ball", all = S.result + " " + S.play, type = /field goal|extra point/i.test(all) ? "fg" : playType(all);
+    items = [{ from: clamp(S.yard - (us ? 1 : -1) * (S.yards || 0), 0, 100), to: S.yard, us, play: S.play, result: S.result,
+      type, good: !/no good|missed|blocked/i.test(all), flag: /penalty/i.test(all) }];
+  }
+  if (!items.length) return false;
+  anim = banner = null;
+  queue = items.map(i => ({ ...i, called: false, replay: true }));
+  return true;
+}
+document.getElementById("replay").onclick = e => {
+  if (replay()) return;
+  e.target.textContent = "No play yet";
+  setTimeout(() => e.target.textContent = "Watch last play", 1500);
+};
 async function poll() {
   if (demo !== null) return;
   clearTimeout(timer);
@@ -154,7 +184,8 @@ async function poll() {
 }
 const DEMO = [["ball",25,0,0,"Kickoff"],["ball",48,0,0,"Pass Reception"],["ball",55,0,0,"Rush"],
   ["towel",100,6,0,"Passing Touchdown"],["towel",98,8,0,"Two Point Pass"],["curtain",70,8,0,"Kickoff"],["curtain",48,8,0,"Pass Reception"],
-  ["fall",0,8,6,"Rushing Touchdown"],["fall",0,8,7,"Extra Point Good"],["ball",72,8,7,"Kickoff"],["towel",72,11,7,"Field Goal Good"]];
+  ["fall",0,8,6,"Rushing Touchdown"],["fall",0,8,7,"Extra Point Good"],["ball",72,8,7,"Kickoff"],["towel",72,11,7,"Field Goal Good"],
+  ["ball",40,11,7,"Kickoff"],["curtain",85,11,7,"Punt"],["curtain",75,11,7,"Penalty"]];
 function step() {
   if (demo % DEMO.length === 0) S.id = null;
   const [pose, yard, us, them, result] = DEMO[demo % DEMO.length];
@@ -165,7 +196,7 @@ function step() {
   timer = setTimeout(step, 7600);
 }
 document.getElementById("demo").onclick = e => {
-  clearTimeout(timer); react = anim = banner = null; queue = []; S.id = null;
+  clearTimeout(timer); react = anim = banner = null; queue = []; lastItems = []; S.id = null;
   if (demo === null) { demo = 0; e.target.textContent = "Back to live"; step(); }
   else { demo = null; e.target.textContent = "Watch demo"; poll(); }
 };
@@ -206,7 +237,7 @@ function player(m, who, us, back, mood, t, label) {
     limb((hip + foot) / 2, 15 - up / 2, foot, 23 - up, 6, jersey);
     oval(foot, 25 - up, 5, 3.5, "#111");
   }
-  const up = mood === "towel";
+  const up = mood === "towel" || mood === "cheer";
   for (const side of [-1, 1]) {
     const ex = side * 19, ey = up ? -16 : -1, hx = side * (up ? 20 : 17), hy = up ? -30 : 9 + side * swing / 2;
     limb(side * 13, -10, ex, ey, 7, jersey); limb(ex, ey, hx, hy, 5, skin); oval(hx, hy, 4, 4, "#f1f1f1");
@@ -227,7 +258,7 @@ function player(m, who, us, back, mood, t, label) {
     limb(0, -19, 0, -13, 1.6, "#cfd3d8");
     oval(-3, -22, 1.2, 1.2, "#111"); oval(3, -22, 1.2, 1.2, "#111");
   }
-  if (up) {
+  if (mood === "towel") {
     const w = Math.sin(t / 100 + m.seed) * 9;
     ctx.fillStyle = us ? "#ffd21f" : trim; ctx.beginPath(); ctx.moveTo(20, -31);
     ctx.quadraticCurveTo(24 + w, -52, 36 + w, -44); ctx.lineTo(30 + w, -32); ctx.quadraticCurveTo(26, -38, 20, -27); ctx.fill();
@@ -288,9 +319,23 @@ function sideCall(t) {
   const bad = on && banner.text === "NO GOOD";
   const flash = on && Math.floor((t - banner.t) / 220) % 2 === 0;
   round(644, 140, 72, 1080, 14, !on ? "#1d1d1d" : bad ? "#a11" : flash ? "#ffb612" : "#fff");
-  const label = on ? banner.text : anim?.label && !anim.called ? anim.label : "";
+  const label = on ? banner.text : anim?.label && !anim.called ? anim.label : anim?.replay ? "REPLAY" : "";
   ctx.save(); ctx.translate(680, 680); ctx.rotate(-Math.PI / 2);
   text(label, 0, on ? 19 : 11, on ? 56 : 30, !on ? "#ccc" : bad ? "#fff" : "#101010");
+  ctx.restore();
+}
+
+const ref = { x: 560, y: 760 };
+function referee(t, throwing) {
+  ctx.save(); ctx.translate(ref.x, ref.y); ctx.scale(1.12, 1.12);
+  oval(0, 26, 17, 5, "#0004");
+  for (const x of [-6, 6]) { limb(x, 6, x, 22, 8, "#eee"); oval(x, 25, 5, 3.5, "#111"); }
+  limb(-11, -9, -18, 7, 6, "#eee"); limb(11, -9, throwing ? 22 : 18, throwing ? -28 : 7, 6, "#eee");
+  round(-13, -14, 26, 24, 7, "#f4f4f4");
+  for (const x of [-9, -1, 7]) box(x, -13, 4, 22, "#111");
+  round(-11, 7, 22, 4, 2, "#111");
+  oval(0, -22, 9, 9, "#b57b52"); round(-10, -33, 20, 9, 4, "#fff"); box(-12, -26, 24, 3, "#fff");
+  oval(-3, -21, 1.2, 1.2, "#111"); oval(3, -21, 1.2, 1.2, "#111");
   ctx.restore();
 }
 
@@ -312,18 +357,21 @@ function frame(t) {
   if (anim && t - anim.t >= 3500) anim = null;
   if (!anim && queue.length) anim = { ...queue.shift(), t };
   let k = anim ? (t - anim.t) / 3500 : 1;
+  if (anim?.flag && !anim.flagged && k > .35) { anim.flagged = true; banner = { text: "FLAG", t }; }
   if (anim?.call && !anim.called && k > (anim.type === "fg" ? .78 : .7)) {
     anim.called = true; banner = { text: anim.call, t };
   }
   field(t); sideCall(t);
   const usOff = anim ? anim.us : S.base !== "curtain", dir = usOff ? 1 : -1;
   const spot = clamp(anim ? anim.from : S.yard, 0, 100) * YD, end = clamp(anim ? anim.to : S.yard, 0, 100) * YD;
-  const run = anim && anim.type !== "fg" ? smooth((k - .55) / .45) : 0;
+  const run = anim && anim.type !== "fg" && anim.type !== "punt" ? smooth((k - .55) / .45) : 0;
   const los = spot + (end - spot) * run;
   const play = anim?.play || S.play;
   const td = play.match(/^(.+?) \d+ Yd pass from (.+?)(?: \(|$)/);
   const want = [], wr = td?.[1] || find(play, "pass .*?to " + NAME), rb = find(play, NAME + " (?:left|right|up the middle)");
   want[9] = anim?.type === "fg" ? find(play, "^(.+?) \\d+ (?:Yd|yard) [Ff]ield") : td?.[2] || find(play, NAME + " (?:pass|scrambles)"); want[10] = rb; want[7] = wr;
+  if (anim?.type === "punt") want[9] = find(play, NAME + " punts");
+  if (anim?.label === "EXTRA POINT") want[9] = find(play, "\\(([^()]+?) Kick\\)");
   const off = lineup(usOff ? "PIT" : S.opp, OFF, want), def = lineup(usOff ? S.opp : "PIT", DEF, []);
   const catchU = anim?.type === "pass" ? end : spot + dir * 130, catchV = -190;
 
@@ -349,6 +397,15 @@ function frame(t) {
           if (i === 10) { const step = smooth(k / .25); u = los - dir * (175 - 55 * step); v = -75 + 68 * step; }
         } else u = los + dir * (i < 4 ? 32 : i < 7 ? 85 : 150);
       }
+      if (anim?.type === "punt") {
+        const go = smooth((k - .4) / .4);
+        if (offense) {
+          if (i === 9) { u = los - dir * 120; v = 0; }
+          else if (i === 10) { u = los - dir * 50; v = 50; }
+          else { u = los + (end - los) * go * ([6, 8].includes(i) ? .9 : .5) - dir * 30; if (i === 6 || i === 8) v = i === 6 ? -270 : 270; }
+        } else if (i === 10) { u = end; v = 0; }
+        else u = los + dir * 32 + (end - los) * go * .45 + dir * i * 6;
+      }
       const [x, rawY] = at(u, v), y = clamp(rawY, 176, 1170);
       const ease = 1 - Math.exp(-7 * dt);
       const nx = m.x + (clamp(x, 28, 608) - m.x) * ease, ny = m.y + (y - m.y) * ease;
@@ -361,7 +418,16 @@ function frame(t) {
   if (anim && k > .15) {
     const f = clamp((k - .25) / .3, 0, 1);
     if (anim.type === "run") { bx = o[10].x + 13; by = o[10].y; }
-    else if (anim.type === "fg") {
+    else if (anim.type === "flag") { [bx, by] = at(los - dir * 20, 0); }
+    else if (anim.type === "punt") {
+      const g = clamp((k - .4) / .4, 0, 1), returner = d[10];
+      if (k < .4) { const s2 = clamp((k - .15) / .15, 0, 1); [bx, by] = at(spot - dir * 120 * s2, 0); }
+      else if (g < 1) {
+        const [px, py] = at(spot - dir * 110, 0), [ex, ey] = at(end, 0);
+        bx = px + (ex - px) * g; by = py + (ey - py) * g - Math.sin(g * Math.PI) * 70;
+        spin = g * 18; size = 1 + Math.sin(g * Math.PI) * 1.6;
+      } else { bx = returner.x + 13; by = returner.y; }
+    } else if (anim.type === "fg") {
       const g = clamp((k - .28) / .5, 0, 1), [hx, hy] = at(spot - dir * 90, 0);
       const tx = CX + (anim.good ? 0 : 140), ty = BARS[usOff ? 0 : 1] - 42;
       bx = hx + (tx - hx) * g; by = hy + (ty - hy) * g - Math.sin(g * Math.PI) * 60;
@@ -378,13 +444,23 @@ function frame(t) {
   [...o.map((m, i) => [m, off[i], usOff, dir > 0, i === 7 || i >= 9]), ...d.map((m, i) => [m, def[i], !usOff, dir < 0])]
     .sort((a, b) => a[0].y - b[0].y)
     .forEach(([m, who, us, back, label]) => player(m, who, us, back,
-      scorer === null || anim ? "" : us === scorer ? "towel" : "fall", t, label));
+      scorer === null || anim ? "" : us ? (scorer ? "towel" : "fall") : (scorer ? "fall" : "cheer"), t, label));
+  // The referee trails the play and throws the flag on penalties
+  const [, refY] = at(los - dir * 60, 0);
+  ref.y += (clamp(refY, 190, 1160) - ref.y) * (1 - Math.exp(-4 * dt)); ref.x = 575;
+  referee(t, anim?.flag && k > .3 && k < .55);
   if (scorer === null || anim) football(bx, by, spin, size);
+  if (anim?.flag && k > .35) {
+    const g = clamp((k - .35) / .25, 0, 1), [fx, fy] = at(los, 130);
+    const x = ref.x + 24 + (fx - ref.x - 24) * g, y = ref.y - 32 + (fy - ref.y + 32) * g - Math.sin(g * Math.PI) * 90;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(g * 9); round(-10, -7, 20, 14, 4, "#ffe100"); oval(8, 5, 4, 4, "#e0a800"); ctx.restore();
+  }
 
-  text(anim ? "" : S.result, 360, 1252, 26, "#ffb612");
+  const caption = anim?.replay ? "Replay: " + anim.result : anim ? "" : S.result;
+  text(caption, 360, 1252, 26, "#ffb612");
   let line = "", y = 1288;
   ctx.font = "bold 20px system-ui, sans-serif";
-  for (const word of S.play.split(" ")) {
+  for (const word of (anim?.replay ? anim.play : S.play).split(" ")) {
     if (ctx.measureText(line + word).width > 690) { text(line, 360, y, 20, "#fff"); line = ""; y += 26; }
     line += word + " ";
   }
