@@ -5,25 +5,65 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<title>Steelers Live</title>
+<title>Gameday Live</title>
 <style>
 html,body{margin:0;height:100%;background:#101010}
 body{box-sizing:border-box;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 canvas{flex:1;min-height:0;width:100%;object-fit:contain}
-nav{display:flex;justify-content:center;gap:10px}
-button{margin:6px 0;padding:9px 26px;font:bold 16px system-ui,sans-serif;background:#ffb612;color:#101010;border:0;border-radius:20px}
+nav{display:flex;justify-content:center;gap:8px}
+button{margin:6px 0;padding:9px 15px;font:bold 14px system-ui,sans-serif;background:#ffb612;color:#101010;border:0;border-radius:20px}
+nav{flex-wrap:wrap}
+#pick{position:fixed;inset:0;background:#101010;color:#fff;display:flex;flex-direction:column;box-sizing:border-box;padding:calc(env(safe-area-inset-top) + 8px) 8px calc(env(safe-area-inset-bottom) + 4px);font-family:system-ui,sans-serif}
+#pick[hidden]{display:none}
+#pick h1{margin:0 0 6px;font-size:19px;text-align:center}
+#grid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(4,1fr);grid-auto-rows:minmax(46px,1fr);gap:4px;overflow:auto}
+#grid button{margin:0;padding:2px;border-radius:10px;background:#1f1f1f;color:#fff;font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:0;border:2px solid transparent}
+#grid button.last{border-color:#ffb612}
+#grid button.caught{background:#ffb612;color:#101010}
+#grid img{height:55%;max-height:40px;min-height:0}
+#thrower{display:block;margin:2px auto 0;height:74px;flex:none}
+#ball{position:fixed;width:30px;height:19px;border-radius:50%;background:#8a4a22;border:1px solid #fff;pointer-events:none;left:0;top:0}
+#ball::after{content:"";position:absolute;left:8px;right:8px;top:8px;border-top:2px dashed #fff}
 </style>
 </head>
 <body>
+<div id="pick">
+<h1>Pass the ball to your team</h1>
+<div id="grid"></div>
+<svg id="thrower" viewBox="0 0 80 90" aria-hidden="true">
+<g stroke-linecap="round" fill="none"><path d="M32 62 L28 84 M48 62 L53 84" stroke="#dfe3e8" stroke-width="10"/><path d="M27 40 L14 52 M53 40 L64 26 L60 12" stroke="#b57b52" stroke-width="7"/></g>
+<path d="M20 36 Q40 24 60 36 L52 64 L28 64 Z" fill="#3a4556"/><circle cx="40" cy="20" r="13" fill="#e8e8e8"/><path d="M40 7 V33" stroke="#c62828" stroke-width="3"/></svg>
+<div id="ball" hidden></div>
+</div>
 <canvas id="c" width="720" height="1340"></canvas>
-<nav><button id="replay">Watch last play</button><button id="demo">Watch demo</button></nav>
+<nav><button id="replay">Watch last play</button><button id="demo">Watch demo</button><button id="change">Change team</button></nav>
 <script>
 const API = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/";
 const ctx = document.getElementById("c").getContext("2d");
 ctx.canvas.width = 1800; ctx.canvas.height = 3350; ctx.scale(2.5, 2.5);
 const get = async u => { const r = await fetch(u, { cache: "no-store" }); if (!r.ok) throw Error(r.status); return r.json(); };
-const isPit = c => c.team.abbreviation === "PIT";
-const rosters = {}, colors = { PIT: "#151515" };
+// Abbreviation: nickname, jersey, accent, helmet
+const TEAMS = Object.fromEntries(`ARI Cardinals 97233f ffffff ffffff|ATL Falcons a71930 111111 111111|BAL Ravens 241773 9e7c0c 241773|BUF Bills 00338d c60c30 ffffff
+CAR Panthers 0085ca 101820 bfc0bf|CHI Bears 0b162a c83803 0b162a|CIN Bengals 151515 fb4f14 fb4f14|CLE Browns 4a2a14 ff3c00 ff3c00
+DAL Cowboys 003594 b0b7bc b0b7bc|DEN Broncos fb4f14 002244 002244|DET Lions 0076b6 b0b7bc b0b7bc|GB Packers 203731 ffb612 ffb612
+HOU Texans 03202f a71930 03202f|IND Colts 002c5f ffffff ffffff|JAX Jaguars 006778 d7a22a 151515|KC Chiefs e31837 ffb81c e31837
+LV Raiders 151515 a5acaf a5acaf|LAC Chargers 0080c6 ffc20e ffffff|LAR Rams 003594 ffa300 003594|MIA Dolphins 008e97 fc4c02 ffffff
+MIN Vikings 4f2683 ffc62f 4f2683|NE Patriots 002244 c60c30 b0b7bc|NO Saints 151515 d3bc8d d3bc8d|NYG Giants 0b2265 a71930 0b2265
+NYJ Jets 125740 ffffff 125740|PHI Eagles 004c54 a5acaf 004c54|PIT Steelers 151515 ffb612 ffb612|SF 49ers aa0000 b3995d b3995d
+SEA Seahawks 002244 69be28 002244|TB Buccaneers d50a0a 34302b 34302b|TEN Titans 0c2340 4b92db 4b92db|WSH Commanders 5a1414 ffb612 5a1414`
+  .split(/[|\n]/).map(row => { const [a, name, j, c, h] = row.split(" "); return [a, { name, jersey: "#" + j, accent: "#" + c, helmet: "#" + h }]; }));
+let FAV = null;
+const look = a => TEAMS[a] || { name: a || "", jersey: "#0076b6", accent: "#e8e8e8", helmet: "#0076b6" };
+// Opponent switches to a white jersey when the two colors are too close
+function kit(a) {
+  const k = look(a);
+  if (a === FAV) return { ...k, pants: a === "PIT" ? k.accent : "#dfe3e8", num: "#fff" };
+  const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const near = Math.hypot(...rgb(k.jersey).map((v, i) => v - rgb(look(FAV).jersey)[i])) < 90;
+  return { ...k, jersey: near ? "#f4f4f4" : k.jersey, pants: "#dfe3e8", num: near ? k.jersey : "#fff" };
+}
+const isFav = c => c.team.abbreviation === FAV;
+const rosters = {};
 let S = { opp: "", us: 0, them: 0, yard: 0, pose: "run", base: "ball", note: "Loading", play: "", result: "" };
 let anim = null, react = null, demo = null, timer, last = 0;
 const logos = {};
@@ -35,8 +75,8 @@ async function loadRoster(a) {
   if (!a || (rosters[a] && Date.now() - rosters[a].at < 6 * 36e5)) return;
   const d = await get(API + `teams/${a.toLowerCase()}/roster`);
   const list = d.athletes.flatMap(g => g.items);
-  rosters[a] = { at: Date.now(), list };
-  if (a !== "PIT" && d.team?.color) colors[a] = "#" + d.team.color;
+  const boss = d.coach?.[0];
+  rosters[a] = { at: Date.now(), list, coach: boss ? `${boss.firstName} ${boss.lastName}` : "" };
 }
 // Move on at midnight after game day (at least 5 hours after kickoff)
 function switchAt(date) {
@@ -45,7 +85,7 @@ function switchAt(date) {
 }
 
 async function fetchState() {
-  const url = API + "teams/pit/schedule?seasontype=";
+  const url = API + `teams/${FAV.toLowerCase()}/schedule?seasontype=`;
   const events = (await get(url + 2)).events || [];
   events.push(...await get(url + 3).then(d => d.events || []).catch(() => []));
   const game = events.filter(e => Date.now() < switchAt(e.date))
@@ -53,7 +93,7 @@ async function fetchState() {
   if (!game) return { ...S, note: "No game scheduled" };
   const live = (await get(API + "scoreboard")).events.find(e => e.id === game.id);
   const comp = (live || game).competitions[0];
-  const me = comp.competitors.find(isPit), foe = comp.competitors.find(c => !isPit(c));
+  const me = comp.competitors.find(isFav), foe = comp.competitors.find(c => !isFav(c));
   const st = (live || comp).status || { type: { state: "pre" } }, state = st.type.state;
   const s = { id: game.id, opp: foe.team.abbreviation, oppName: foe.team.name || foe.team.shortDisplayName, pose: "run", base: "ball", play: "", result: "",
     us: Number(me.score?.value ?? me.score) || 0, them: Number(foe.score?.value ?? foe.score) || 0 };
@@ -65,14 +105,15 @@ async function fetchState() {
   } else if (state === "post") {
     s.yard = 105; s.note = "Final"; s.final = true;
     s.pose = s.us > s.them ? "towel" : s.us < s.them ? "fall" : "run";
-    s.result = s.us > s.them ? "Steelers win" : s.us < s.them ? "Steelers lose" : "Tie";
+    s.result = s.us > s.them ? look(FAV).name + " win" : s.us < s.them ? look(FAV).name + " lose" : "Tie";
+    s.qb = await passer(game.id).catch(() => null);
   } else {
     const sit = comp.situation || {}, old = S.id === s.id ? S : null, last = sit.lastPlay;
     s.live = true;
     s.clock = (st.period > 4 ? "OT " : "Q" + st.period + " ") + st.displayClock;
     s.note = sit.downDistanceText || st.type.shortDetail;
     const [side, n] = (sit.possessionText || "").split(" ");
-    s.yard = n ? (side === "PIT" ? +n : 100 - +n) : side === "50" ? 50 : old ? old.yard : 50;
+    s.yard = n ? (side === FAV ? +n : 100 - +n) : side === "50" ? 50 : old ? old.yard : 50;
     s.base = !sit.possession ? (old ? old.base : "ball")
       : String(sit.possession) === String(me.team.id || me.id) ? "ball" : "curtain";
     s.pose = s.base;
@@ -85,6 +126,15 @@ async function fetchState() {
       react = { pose: s.us > old.us ? "towel" : "fall", until: Date.now() + 45000 };
   }
   return s;
+}
+
+// Who threw the most passes for the chosen team in a finished game
+async function passer(id) {
+  const d = await get(API + "summary?event=" + id);
+  const team = d.boxscore.players.find(p => p.team.abbreviation === FAV);
+  const tries = a => Number(String(a.stats[0]).split("/")[1]) || 0;
+  const top = [...team.statistics.find(c => c.name === "passing").athletes].sort((a, b) => tries(b) - tries(a))[0];
+  return { name: top.athlete.displayName, num: top.athlete.jersey || "" };
 }
 
 // Slot: [position pattern, yards behind the line in px, lane]
@@ -173,14 +223,15 @@ document.getElementById("replay").onclick = e => {
   setTimeout(() => e.target.textContent = "Watch last play", 1500);
 };
 async function poll() {
-  if (demo !== null) return;
+  if (!FAV || demo !== null) return;
+  const team = FAV;
   clearTimeout(timer);
   try {
-    await loadRoster("PIT").catch(() => {});
+    await loadRoster(team).catch(() => {});
     const s = await fetchState();
-    if (demo !== null) return;
+    if (demo !== null || team !== FAV) return;
     apply(s);
-  } catch (e) { if (demo !== null) return; S = { ...S, note: "Can't reach scores, retrying" }; }
+  } catch (e) { if (demo !== null || team !== FAV) return; S = { ...S, note: "Can't reach scores, retrying" }; }
   timer = setTimeout(poll, S.live ? 10000 : 60000);
 }
 const OPENING = [["ball",25,0,0,"Kickoff"],["towel",100,7,0,"Passing Touchdown"],["fall",0,7,7,"Rushing Touchdown"],
@@ -193,10 +244,11 @@ function step() {
   const plays = DEMOS[demoRun % 2];
   if (demo === 0) S.id = null;
   const [pose, yard, us, them, result] = plays[demo], final = result === "Final";
+  const foe = FAV === "CAR" ? "PIT" : "CAR", foeName = look(foe).name;
   demo++;
-  apply({ id: "demo" + demoRun, playId: final ? undefined : demo, opp: "CAR", oppName: "Panthers", pose, yard, us, them, live: !final, final,
+  apply({ id: "demo" + demoRun, playId: final ? undefined : demo, opp: foe, oppName: foeName, pose, yard, us, them, live: !final, final,
     clock: "DEMO", base: pose === "curtain" || pose === "fall" ? "curtain" : "ball", fg: /Good/.test(result),
-    note: final ? "Final" : "Demo", result: final ? (us > them ? "Steelers win" : "Panthers win") : result,
+    note: final ? "Final" : "Demo", result: final ? (us > them ? look(FAV).name : foeName) + " win" : result,
     play: final ? "" : "Sample play, not a real game." });
   if (final) { demo = 0; demoRun++; }
   timer = setTimeout(step, final ? 20000 : 7600);
@@ -231,8 +283,8 @@ function football(x, y, a = 0, s = 1) {
 
 // back = seen from behind (the team driving up the screen)
 function player(m, who, us, back, mood, t, label) {
-  const jersey = us ? colors.PIT : colors[S.opp] || "#1b6fb5", trim = us ? "#ffb612" : "#e8e8e8";
-  const pants = us ? "#ffb612" : "#dfe3e8", skin = "#b57b52";
+  const wear = kit(us ? FAV : S.opp), jersey = wear.jersey, trim = wear.accent;
+  const pants = wear.pants, skin = "#b57b52";
   ctx.save(); ctx.translate(m.x, m.y); ctx.scale(1.12, 1.12);
   oval(0, 26, 19, 6, "#0004");
   if (mood === "fall") { ctx.translate(0, 14); ctx.rotate(back ? -1.45 : 1.45); }
@@ -254,10 +306,10 @@ function player(m, who, us, back, mood, t, label) {
   ctx.fillStyle = jersey; ctx.fill(); ctx.fillStyle = shade(-6, 26, "#fff1"); ctx.fill();
   limb(-16, -9, -13, -5, 3, trim); limb(16, -9, 13, -5, 3, trim);
   round(-11, 6, 22, 4, 2, "#222");
-  text(who.num, 0, 3, 15, "#fff");
-  const helmet = us ? "#ffb612" : jersey;
+  text(who.num, 0, 3, 15, wear.num);
+  const helmet = wear.helmet;
   oval(0, -23, 11.5, 11, helmet); oval(0, -23, 11.5, 11, shade(-4, 16, "#fff3"));
-  limb(0, -33, 0, back ? -15 : -27, 2.5, us ? "#111" : trim);
+  limb(0, -33, 0, back ? -15 : -27, 2.5, trim === helmet ? "#111" : trim);
   if (!back) {
     round(-7, -24, 14, 10, 4, skin);
     for (const y of [-19, -15]) limb(-8, y, 8, y, 1.6, "#cfd3d8");
@@ -266,7 +318,7 @@ function player(m, who, us, back, mood, t, label) {
   }
   if (mood === "towel") {
     const w = Math.sin(t / 100 + m.seed) * 9;
-    ctx.fillStyle = us ? "#ffd21f" : trim; ctx.beginPath(); ctx.moveTo(20, -31);
+    ctx.fillStyle = trim; ctx.beginPath(); ctx.moveTo(20, -31);
     ctx.quadraticCurveTo(24 + w, -52, 36 + w, -44); ctx.lineTo(30 + w, -32); ctx.quadraticCurveTo(26, -38, 20, -27); ctx.fill();
   }
   ctx.restore();
@@ -283,6 +335,8 @@ const at = (u, v) => [CX + v, GOAL - u];
 const BARS = [218, 1150]; // crossbar heights, top and bottom
 
 function goalPost(bar, baseY) {
+  ctx.save(); // wreck runs from 0 (standing) to 1 (pulled down)
+  ctx.translate(CX, baseY - (bar < 600 ? 0 : wreck * 85)); ctx.rotate(wreck * (bar < 600 ? -1.35 : 1.45)); ctx.translate(-CX, -baseY);
   const gold = "#ffd21f", dark = "#b8860b", top = bar - 76;
   oval(CX + 8, baseY + 8, 30, 7, "#0005");
   const tube = (path, w) => {
@@ -299,15 +353,16 @@ function goalPost(bar, baseY) {
     ctx.fillStyle = "#ff6a13"; ctx.beginPath(); ctx.moveTo(x, top);
     ctx.quadraticCurveTo(x + 12, top - 2, x + 24, top + 6); ctx.lineTo(x + 2, top + 9); ctx.fill();
   }
+  ctx.restore();
 }
 
 function field(t) {
-  const oppColor = colors[S.opp] || "#1b6fb5";
+  const oppColor = look(S.opp).jersey, home = look(FAV);
   box(0, 140, 636, 1080, "#2f8f3f");
   for (let i = 0; i < 10; i++) box(0, 290 + i * 78, 636, 78, i % 2 ? "#2b8439" : "#349944");
-  box(0, 140, 636, 150, oppColor); box(0, 1070, 636, 150, "#181818");
+  box(0, 140, 636, 150, oppColor); box(0, 1070, 636, 150, home.jersey);
   ctx.globalAlpha = .35;
-  text(S.opp, CX, 250, 90, "#fff"); text("STEELERS", CX, 1135, 80, "#ffb612");
+  text(S.opp, CX, 250, 90, "#fff"); text(home.name.toUpperCase(), CX, 1135, 76, home.accent);
   ctx.globalAlpha = 1;
   for (let i = 0; i <= 20; i++) box(0, 289 + i * 39, 636, i % 2 ? 1 : 3, i % 2 ? "#fff5" : "#fffd");
   for (let y = 1; y < 100; y++) for (const x of [222, 412]) box(x, GOAL - y * YD, 10, 1.5, "#fff9");
@@ -350,19 +405,21 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const smooth = k => { k = clamp(k, 0, 1); return k * k * (3 - 2 * k); };
 
 // ---- Final whistle celebrations ----
-let party = null;
+let party = null, wreck = 0;
 const lerp = (a, b, k) => a + (b - a) * smooth(k);
 const man = (x, y, moving, seed) => ({ x, y, speed: moving ? 80 : 0, seed });
 
-function fan(x, y, t, i, run) {
-  const shirt = i % 3 ? "#151515" : "#ffb612", other = i % 3 ? "#ffb612" : "#151515";
-  const hop = Math.abs(Math.sin(t / (run ? 80 : 160) + i)) * 6;
+function fan(x, y, t, i, run, angry) {
+  const k = look(FAV), shirt = i % 3 ? k.jersey : k.accent, other = i % 3 ? k.accent : k.jersey;
+  const hop = Math.abs(Math.sin(t / (run || angry ? 80 : 160) + i)) * 6;
   ctx.save(); ctx.translate(x, y - hop);
   oval(0, 17 + hop, 10, 3, "#0003");
   limb(-4, 6, -5, 16, 5, "#333"); limb(4, 6, 5, 16, 5, "#333");
-  limb(-7, -4, -13, -17, 4, shirt); limb(7, -4, 13, -17, 4, shirt);
+  const shake = angry ? Math.sin(t / 60 + i) * 4 : 0;
+  limb(-7, -4, -13 + shake, -17, 4, shirt); limb(7, -4, 13 - shake, -17, 4, shirt);
   round(-8, -8, 16, 16, 5, shirt); box(-8, -2, 16, 3, other);
-  oval(0, -15, 7, 7, ["#b57b52", "#e0ac82", "#8a5a3b"][i % 3]); round(-7, -23, 14, 7, 4, other);
+  oval(0, -15, 7, 7, angry ? "#e2725b" : ["#b57b52", "#e0ac82", "#8a5a3b"][i % 3]); round(-7, -23, 14, 6, 4, other);
+  if (angry) { limb(-5, -18, -1, -15.5, 1.6, "#111"); limb(5, -18, 1, -15.5, 1.6, "#111"); oval(0, -11, 3, 2, "#3a0b0b"); }
   ctx.restore();
 }
 // Fans pour in from both sidelines toward their spot
@@ -422,11 +479,12 @@ function krampus(x, y, t) {
   ctx.restore();
 }
 function coach(x, y, angle) {
+  const k = look(FAV);
   ctx.save(); ctx.translate(x, y); ctx.rotate(angle); ctx.scale(1.35, 1.35);
   limb(-6, 8, -7, 24, 9, "#8d8468"); limb(6, 8, 7, 24, 9, "#8d8468"); oval(-8, 26, 6, 3.5, "#111"); oval(8, 26, 6, 3.5, "#111");
-  limb(-12, -7, -19, 6, 7, "#151515"); limb(12, -7, 20, 0, 7, "#151515");
-  round(-13, -13, 26, 24, 8, "#151515"); box(-13, -4, 26, 3, "#ffb612");
-  oval(0, -22, 10, 10, "#e0ac82"); round(-11, -34, 22, 10, 6, "#151515"); box(-11, -27, 22, 3, "#ffb612");
+  limb(-12, -7, -19, 6, 7, k.jersey); limb(12, -7, 20, 0, 7, k.jersey);
+  round(-13, -13, 26, 24, 8, k.jersey); box(-13, -4, 26, 3, k.accent);
+  oval(0, -22, 10, 10, "#e0ac82"); round(-11, -34, 22, 10, 6, k.jersey); box(-11, -27, 22, 3, k.accent);
   oval(-3, -21, 1.3, 1.3, "#111"); oval(3, -21, 1.3, 1.3, "#111");
   ctx.restore();
 }
@@ -434,15 +492,23 @@ function sandwich(x, y) {
   round(x - 12, y - 9, 24, 7, 2, "#3a2012"); box(x - 12, y - 3, 24, 7, "#fff6dc"); round(x - 12, y + 3, 24, 7, 2, "#3a2012");
 }
 
-function steelersWin(t, c) {
-  const howard = (rosters.PIT?.list || []).find(p => named(p, "W.Howard"));
+// The quarterback: today's passer, else a QB from the roster
+function starQB() {
+  if (S.qb) return S.qb;
+  const list = rosters[FAV]?.list || [];
+  const p = (FAV === "PIT" && list.find(p => named(p, "W.Howard"))) || list.find(p => p.position?.abbreviation === "QB");
+  return p ? { name: p.displayName || p.fullName, num: p.jersey || "" } : { name: "Quarterback", num: "" };
+}
+
+function winScene(t, c) {
+  const qb = starQB(), blank = { num: "", name: "" };
   const foeSpots = Array.from({ length: 8 }, (_, i) => [220 + (i % 4) * 66, 520 + Math.floor(i / 4) * 80]);
   if (c < 7) for (let i = 0; i < 8; i++)
-    player(man(70 + i * 70, 860 + (i % 2) * 60, false, i), { num: "", name: "" }, true, true, "towel", t);
+    player(man(70 + i * 70, 860 + (i % 2) * 60, false, i), blank, true, true, "towel", t);
   const fly = c < 5.5 ? 0 : smooth((c - 5.5) / 2.2), rx = 130 * fly, ry = -640 * fly;
   if (c > 4.8 && c < 8) sleigh(330 + rx, 590 + ry);
   foeSpots.forEach(([x, y], i) => {
-    if (c < 3) return player(man(x, y, false, i), { num: "", name: "" }, false, false, "", t);
+    if (c < 3) return player(man(x, y, false, i), blank, false, false, "", t);
     if (c >= 8) return;
     const k = (c - 4) / 1.2; // elves hop into the sleigh, then ride away
     elf(lerp(x, 290 + (i % 4) * 32, k) + rx, lerp(y, 572 + Math.floor(i / 4) * 14, k) + ry, t, i);
@@ -463,41 +529,93 @@ function steelersWin(t, c) {
   const lifted = c > 9;
   fans.filter(f => !lifted || f[1] <= cy).forEach(f => fan(f[0], f[1], t, f[2], f[3]));
   const hx = lifted ? lerp(CX, cx, together) : CX, hy = lifted ? lerp(900, cy - 50, together) + Math.sin(t / 130) * 7 : 900;
-  if (c > 6.8) { player(man(hx, hy, false, 3), { num: howard?.jersey || "18", name: "" }, true, false, "cheer", t); }
+  if (c > 6.8) player(man(hx, hy, false, 3), { num: qb.num, name: "" }, true, false, "cheer", t);
   fans.filter(f => lifted && f[1] > cy).forEach(f => fan(f[0], f[1], t, f[2], f[3]));
-  if (c > 6.8) tag("WILL HOWARD", hx, hy - 62);
+  if (c > 6.8) tag(qb.name.toUpperCase(), hx, hy - 62);
 }
 
-function steelersLose(t, c) {
-  const carry = smooth((c - 7) / 2.5), toss = clamp((c - 9.8) / 2, 0, 1);
-  let x = CX, y = lerp(700, 330, carry), angle = 0;
-  if (c > 7 && c < 9.8) y -= 45 + Math.sin(t / 110) * 8;
-  if (toss > 0) { // up and over the crossbar
-    y = 285 + (170 - 285) * toss - Math.sin(toss * Math.PI) * 120; x = CX + 40 * toss; angle = toss * Math.PI * 4;
+// Drifting car: a lap around midfield with the tail hung out
+const lap = s => [CX + Math.cos(s) * 185, 690 + Math.sin(s) * 290];
+function carPose(s) {
+  const [x, y] = lap(s), heading = Math.atan2(Math.cos(s) * 290, -Math.sin(s) * 185) + .7;
+  return { x, y, heading };
+}
+function skids(s, from) {
+  for (const [dx, dy] of [[-30, -17], [-30, 17]]) {
+    ctx.strokeStyle = "#141414b0"; ctx.lineWidth = 7; ctx.beginPath();
+    for (let q = Math.max(from, s - 6.3); q <= s; q += .08) {
+      const p = carPose(q), c = Math.cos(p.heading), n = Math.sin(p.heading);
+      ctx.lineTo(p.x + dx * c - dy * n, p.y + dx * n + dy * c);
+    }
+    ctx.stroke();
   }
-  if (c < 7) krampus(lerp(720, 415, (c - .4) / 2.4) + lerp(0, 250, (c - 5.2) / 1.5), 700, t);
-  const together = smooth((c - 6) / 1.2);
-  const fans = rush(t, c, 5, i => {
-    const [fx, fy] = crowdSpot(i);
-    if (i >= 14) return [fx, fy];
-    const b = i / 14 * Math.PI * 2, gy = lerp(700, 345, carry);
-    return [lerp(fx, CX + Math.cos(b) * 60, together), lerp(fy, gy + Math.sin(b) * 34, together)];
+}
+function car(s, t) {
+  const p = carPose(s), k = look(FAV);
+  for (let i = 1; i < 9; i++) { // tire smoke
+    const q = carPose(s - i * .09), r = 9 + i * 3 + Math.sin(t / 70 + i) * 3;
+    ctx.globalAlpha = .55 - i * .055; oval(q.x - Math.cos(q.heading) * 34, q.y - Math.sin(q.heading) * 34, r, r, "#e8e8e8");
+  }
+  ctx.globalAlpha = 1;
+  ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.heading);
+  oval(3, 8, 52, 28, "#0004");
+  for (const x of [-30, 28]) for (const y of [-27, 19]) round(x - 10, y, 20, 9, 3, "#111");
+  round(-48, -23, 96, 46, 15, "#c62828"); round(-20, -18, 46, 36, 9, "#1c2733"); round(-12, -16, 28, 32, 7, "#a91f1f");
+  box(-46, -4, 90, 8, "#fff"); oval(44, -14, 3, 5, "#fff6a0"); oval(44, 14, 3, 5, "#fff6a0"); round(-50, -20, 6, 40, 3, k.jersey);
+  ctx.restore();
+}
+function hole(x, y, grow) {
+  oval(x, y + 5, 38 * grow, 17 * grow, "#8a5a2b"); oval(x, y, 29 * grow, 12 * grow, "#2b1a0c");
+  for (let i = 0; i < 6; i++) oval(x + (i - 3) * 13 * grow, y + 17 * grow + (i % 2) * 5, 6 * grow, 4 * grow, "#7a4a22");
+}
+const HOLES = [[150, 420], [470, 520], [250, 640], [130, 860], [480, 900], [330, 1010], [400, 380]];
+
+function loseScene(t, c) {
+  const name = rosters[FAV]?.coach || "Head Coach", treat = FAV === "PIT";
+  const exit = smooth((c - (treat ? 4.8 : 3.4)) / 2.2); // Krampus hauls the coach away
+  const car0 = 10.5, s = Math.max(0, c - car0) * 2.1 + 1.2;
+  if (c > car0) skids(s, 1.2);
+  HOLES.forEach(([x, y], i) => {
+    const grow = smooth((c - 7 - i * .55) / 1.2);
+    if (grow) hole(x, y, grow);
   });
-  const behind = f => toss > 0 || f[1] <= lerp(700, 345, carry);
-  fans.filter(behind).forEach(f => fan(f[0], f[1], t, f[2], f[3]));
-  coach(x, y, angle);
-  const hand = c > 3.6;
-  if (c > 1) sandwich(hand ? x + 27 : lerp(720, 415, (c - .4) / 2.4) - 40, hand ? y : 698);
-  if (!toss || toss === 1) tag("MIKE McCARTHY", x, y + 40);
-  fans.filter(f => !behind(f)).forEach(f => fan(f[0], f[1], t, f[2], f[3]));
+  const kx = lerp(720, 410, (c - .4) / 2.4) + exit * 330, grabbed = c > (treat ? 4.8 : 3.4);
+  if (exit < 1) {
+    krampus(kx, 700, t);
+    const cx = grabbed ? kx + 6 : CX, cy = grabbed ? 650 + Math.sin(t / 90) * 4 : 700;
+    coach(cx, cy, grabbed ? 1.25 + Math.sin(t / 110) * .2 : 0);
+    if (treat && c > 1) {
+      const handed = c > 3.6;
+      sandwich(handed ? cx + (grabbed ? 12 : 27) : kx - 40, handed ? cy + (grabbed ? 30 : 0) : 698);
+    }
+    tag(name.toUpperCase(), cx, cy + 40);
+  }
+  const fans = rush(t, c, 5, i => {
+    const [x, y] = crowdSpot(i);
+    if (i < 14) { // goalpost wreckers, half at each end
+      const top = i % 2 === 0;
+      return [CX - 90 + (i >> 1) * 30, top ? 300 + (i % 3) * 12 : 1080 - (i % 3) * 12];
+    }
+    if (i < 14 + HOLES.length) return [HOLES[i - 14][0] + 42, HOLES[i - 14][1] - 6];
+    return [x + Math.sin(t / 500 + i) * 22, y + Math.cos(t / 650 + i) * 16];
+  });
+  fans.forEach(([x, y, i, run]) => {
+    fan(x, y, t, i, run, true);
+    if (i >= 14 && i < 14 + HOLES.length && !run) { // digging
+      const d = Math.sin(t / 110 + i) * 9;
+      limb(x - 4, y - 14, x - 34, y + 6 + d, 4, "#7a5a3a"); oval(x - 36, y + 9 + d, 7, 9, "#9aa0a6");
+    }
+  });
+  if (c > car0) car(s, t);
 }
 
 function frame(t) {
+  if (!FAV) return requestAnimationFrame(frame);
   const dt = Math.min(.05, (t - last) / 1000); last = t;
   const pose = react && Date.now() < react.until ? react.pose : S.pose;
   box(0, 0, 720, 1340, "#101010");
   const show = (a, x) => { const i = a && logo(a); if (i && i.complete && i.naturalWidth) ctx.drawImage(i, x, 20, 90, 90); };
-  show("PIT", 14); show(S.opp, 616);
+  show(FAV, 14); show(S.opp, 616);
   text(S.us, 160, 88, 60, "#ffb612"); text(S.them, 560, 88, 60, "#fff");
   text(S.live ? S.clock : S.note, 360, 62, S.live ? 34 : 26, "#fff");
   if (S.live) text(S.note, 360, 106, 22, "#ffb612");
@@ -510,15 +628,17 @@ function frame(t) {
   if (anim?.call && !anim.called && k > (anim.type === "fg" ? .78 : .7)) {
     anim.called = true; banner = { text: anim.call, t };
   }
-  field(t); sideCall(t);
+  const ending = S.final && S.us !== S.them && !anim && !queue.length;
   if (!S.final) party = null;
-  else if (S.us !== S.them && !anim && !queue.length) {
-    if (!party || party.id !== S.id) party = { id: S.id, t };
+  if (ending && (!party || party.id !== S.id)) party = { id: S.id, t };
+  wreck = ending && S.us < S.them ? smooth(((t - party.t) / 1000 - 8) / 1.6) : 0;
+  field(t); sideCall(t);
+  if (ending) {
     const won = S.us > S.them;
-    (won ? steelersWin : steelersLose)(t, (t - party.t) / 1000);
+    (won ? winScene : loseScene)(t, (t - party.t) / 1000);
     round(644, 140, 72, 1080, 14, won ? "#ffb612" : "#a11");
     ctx.save(); ctx.translate(680, 680); ctx.rotate(-Math.PI / 2);
-    text(won ? "STEELERS WIN" : (S.oppName || S.opp).toUpperCase() + " WIN", 0, 19, 56, won ? "#101010" : "#fff"); ctx.restore();
+    text((won ? look(FAV).name : S.oppName || look(S.opp).name).toUpperCase() + " WIN", 0, 19, 56, won ? "#101010" : "#fff"); ctx.restore();
     text(S.result, 360, 1262, 30, "#ffb612");
     return requestAnimationFrame(frame);
   }
@@ -532,7 +652,7 @@ function frame(t) {
   want[9] = anim?.type === "fg" ? find(play, "^(.+?) \\d+ (?:Yd|yard) [Ff]ield") : td?.[2] || find(play, NAME + " (?:pass|scrambles)"); want[10] = rb; want[7] = wr;
   if (anim?.type === "punt") want[9] = find(play, NAME + " punts");
   if (anim?.label === "EXTRA POINT") want[9] = find(play, "\\(([^()]+?) Kick\\)");
-  const off = lineup(usOff ? "PIT" : S.opp, OFF, want), def = lineup(usOff ? S.opp : "PIT", DEF, []);
+  const off = lineup(usOff ? FAV : S.opp, OFF, want), def = lineup(usOff ? S.opp : FAV, DEF, []);
   const catchU = anim?.type === "pass" ? end : spot + dir * 130, catchV = -190;
 
   teams.forEach((team, side) => {
@@ -628,11 +748,51 @@ function frame(t) {
   requestAnimationFrame(frame);
 }
 
+// Team picker: the ball flies to the team you tap
+const $ = id => document.getElementById(id);
+let throwing = false;
+function stopAll() {
+  clearTimeout(timer); demo = null; react = anim = banner = party = null; queue = []; lastItems = []; seen.clear();
+  $("demo").textContent = "Watch demo";
+  S = { opp: "", us: 0, them: 0, yard: 0, pose: "run", base: "ball", note: "Loading", play: "", result: "" };
+}
+function openPicker() {
+  stopAll(); FAV = null; throwing = false;
+  let last; try { last = localStorage.getItem("team"); } catch (e) {}
+  for (const b of $("grid").children) { b.className = b.dataset.team === last ? "last" : ""; }
+  $("ball").hidden = true; $("pick").hidden = false;
+}
+function choose(team) {
+  try { localStorage.setItem("team", team); } catch (e) {}
+  FAV = team; $("pick").hidden = true; awake(); poll();
+}
+function pass(button) {
+  if (throwing) return;
+  throwing = true;
+  const ball = $("ball"), from = $("thrower").getBoundingClientRect(), to = button.getBoundingClientRect();
+  const x0 = from.left + from.width / 2, y0 = from.top, x1 = to.left + to.width / 2 - 15, y1 = to.top + to.height / 2 - 10;
+  const frames = Array.from({ length: 21 }, (_, i) => {
+    const k = i / 20, arc = Math.sin(k * Math.PI);
+    return { transform: `translate(${x0 + (x1 - x0) * k}px, ${y0 + (y1 - y0) * k - arc * 60}px) rotate(${k * 900}deg) scale(${1 + arc * .7})` };
+  });
+  ball.hidden = false;
+  ball.animate(frames, { duration: 750, fill: "forwards", easing: "ease-in-out" });
+  setTimeout(() => button.classList.add("caught"), 750);
+  setTimeout(() => choose(button.dataset.team), 1150);
+}
+for (const [abbr, team] of Object.entries(TEAMS).sort((a, b) => a[1].name.localeCompare(b[1].name))) {
+  const b = document.createElement("button"), img = new Image();
+  img.alt = ""; img.onerror = () => img.remove(); img.src = `https://a.espncdn.com/i/teamlogos/nfl/500/${abbr.toLowerCase()}.png`;
+  b.dataset.team = abbr; b.append(img, team.name); b.onclick = () => pass(b);
+  $("grid").append(b);
+}
+$("change").onclick = openPicker;
+
 // Keep the screen on while watching, where the browser allows it
 const awake = () => navigator.wakeLock?.request("screen").catch(() => {});
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { awake(); if (demo === null) poll(); } });
 document.addEventListener("click", awake);
-awake(); poll(); requestAnimationFrame(frame);
+openPicker(); requestAnimationFrame(frame);
 </script>
 </body>
 </html>
