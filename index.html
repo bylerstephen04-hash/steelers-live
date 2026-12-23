@@ -55,7 +55,7 @@ async function fetchState() {
   const comp = (live || game).competitions[0];
   const me = comp.competitors.find(isPit), foe = comp.competitors.find(c => !isPit(c));
   const st = (live || comp).status || { type: { state: "pre" } }, state = st.type.state;
-  const s = { id: game.id, opp: foe.team.abbreviation, pose: "run", base: "ball", play: "", result: "",
+  const s = { id: game.id, opp: foe.team.abbreviation, oppName: foe.team.name || foe.team.shortDisplayName, pose: "run", base: "ball", play: "", result: "",
     us: Number(me.score?.value ?? me.score) || 0, them: Number(foe.score?.value ?? foe.score) || 0 };
 
   if (state === "pre") {
@@ -63,7 +63,7 @@ async function fetchState() {
     s.note = new Date(game.date).toLocaleString([], { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
     s.result = "Next up: " + s.opp;
   } else if (state === "post") {
-    s.yard = 105; s.note = "Final";
+    s.yard = 105; s.note = "Final"; s.final = true;
     s.pose = s.us > s.them ? "towel" : s.us < s.them ? "fall" : "run";
     s.result = s.us > s.them ? "Steelers win" : s.us < s.them ? "Steelers lose" : "Tie";
   } else {
@@ -161,7 +161,8 @@ function replay() {
     items = [{ from: clamp(S.yard - (us ? 1 : -1) * (S.yards || 0), 0, 100), to: S.yard, us, play: S.play, result: S.result,
       type, good: !/no good|missed|blocked/i.test(all), flag: /penalty/i.test(all) }];
   }
-  if (!items.length) return false;
+  if (S.final) party = null;
+  if (!items.length) return S.final && S.us !== S.them;
   anim = banner = null;
   queue = items.map(i => ({ ...i, called: false, replay: true }));
   return true;
@@ -182,21 +183,26 @@ async function poll() {
   } catch (e) { if (demo !== null) return; S = { ...S, note: "Can't reach scores, retrying" }; }
   timer = setTimeout(poll, S.live ? 10000 : 60000);
 }
-const DEMO = [["ball",25,0,0,"Kickoff"],["ball",48,0,0,"Pass Reception"],["ball",55,0,0,"Rush"],
-  ["towel",100,6,0,"Passing Touchdown"],["towel",98,8,0,"Two Point Pass"],["curtain",70,8,0,"Kickoff"],["curtain",48,8,0,"Pass Reception"],
-  ["fall",0,8,6,"Rushing Touchdown"],["fall",0,8,7,"Extra Point Good"],["ball",72,8,7,"Kickoff"],["towel",72,11,7,"Field Goal Good"],
-  ["ball",40,11,7,"Kickoff"],["curtain",85,11,7,"Punt"],["curtain",75,11,7,"Penalty"]];
+const OPENING = [["ball",25,0,0,"Kickoff"],["towel",100,7,0,"Passing Touchdown"],["fall",0,7,7,"Rushing Touchdown"],
+  ["ball",35,7,7,"Rush"],["curtain",80,7,7,"Punt"],["ball",40,7,7,"Punt"]];
+const DEMOS = [ // Steelers field goal wins, then the opponent's
+  [...OPENING, ["ball",72,7,7,"Rush"],["towel",72,10,7,"Field Goal Good"],["towel",105,10,7,"Final"]],
+  [...OPENING, ["curtain",70,7,7,"Kickoff"],["curtain",28,7,7,"Rush"],["fall",28,7,10,"Field Goal Good"],["fall",105,7,10,"Final"]]];
+let demoRun = 0;
 function step() {
-  if (demo % DEMO.length === 0) S.id = null;
-  const [pose, yard, us, them, result] = DEMO[demo % DEMO.length];
-  apply({ id: "demo", playId: ++demo, opp: "CAR", pose, yard, us, them, result, live: true, clock: "DEMO",
-    base: pose === "curtain" || pose === "fall" ? "curtain" : "ball", fg: /Good/.test(result),
-    note: "Demo", play: result === "Pass Reception" && pose === "ball"
-      ? "Sample: W.Howard pass short right to D.Metcalf for 23 yards" : "Sample play, not a real game." });
-  timer = setTimeout(step, 7600);
+  const plays = DEMOS[demoRun % 2];
+  if (demo === 0) S.id = null;
+  const [pose, yard, us, them, result] = plays[demo], final = result === "Final";
+  demo++;
+  apply({ id: "demo" + demoRun, playId: final ? undefined : demo, opp: "CAR", oppName: "Panthers", pose, yard, us, them, live: !final, final,
+    clock: "DEMO", base: pose === "curtain" || pose === "fall" ? "curtain" : "ball", fg: /Good/.test(result),
+    note: final ? "Final" : "Demo", result: final ? (us > them ? "Steelers win" : "Panthers win") : result,
+    play: final ? "" : "Sample play, not a real game." });
+  if (final) { demo = 0; demoRun++; }
+  timer = setTimeout(step, final ? 20000 : 7600);
 }
 document.getElementById("demo").onclick = e => {
-  clearTimeout(timer); react = anim = banner = null; queue = []; lastItems = []; S.id = null;
+  clearTimeout(timer); react = anim = banner = party = null; queue = []; lastItems = []; S.id = null;
   if (demo === null) { demo = 0; e.target.textContent = "Back to live"; step(); }
   else { demo = null; e.target.textContent = "Watch demo"; poll(); }
 };
@@ -343,6 +349,149 @@ const teams = [true, false].map(() => Array.from({ length: 11 }, (_, i) => ({ x:
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const smooth = k => { k = clamp(k, 0, 1); return k * k * (3 - 2 * k); };
 
+// ---- Final whistle celebrations ----
+let party = null;
+const lerp = (a, b, k) => a + (b - a) * smooth(k);
+const man = (x, y, moving, seed) => ({ x, y, speed: moving ? 80 : 0, seed });
+
+function fan(x, y, t, i, run) {
+  const shirt = i % 3 ? "#151515" : "#ffb612", other = i % 3 ? "#ffb612" : "#151515";
+  const hop = Math.abs(Math.sin(t / (run ? 80 : 160) + i)) * 6;
+  ctx.save(); ctx.translate(x, y - hop);
+  oval(0, 17 + hop, 10, 3, "#0003");
+  limb(-4, 6, -5, 16, 5, "#333"); limb(4, 6, 5, 16, 5, "#333");
+  limb(-7, -4, -13, -17, 4, shirt); limb(7, -4, 13, -17, 4, shirt);
+  round(-8, -8, 16, 16, 5, shirt); box(-8, -2, 16, 3, other);
+  oval(0, -15, 7, 7, ["#b57b52", "#e0ac82", "#8a5a3b"][i % 3]); round(-7, -23, 14, 7, 4, other);
+  ctx.restore();
+}
+// Fans pour in from both sidelines toward their spot
+function rush(t, c, start, spot) {
+  return Array.from({ length: 48 }, (_, i) => {
+    const k = (c - start - (i % 8) * .12) / 1.8;
+    if (k <= 0) return null;
+    const [tx, ty] = spot(i), sx = i % 2 ? 660 : -30;
+    return [lerp(sx, tx, k), lerp(200 + (i * 137) % 960, ty, k), i, k < 1];
+  }).filter(Boolean).sort((a, b) => a[1] - b[1]);
+}
+const crowdSpot = i => [40 + (i * 89) % 560, 330 + (i * 151) % 800];
+const tag = (name, x, y) => {
+  ctx.font = "bold 15px system-ui, sans-serif";
+  const w = ctx.measureText(name).width + 12;
+  round(x - w / 2, y, w, 19, 9, "#000c"); text(name, x, y + 14, 15, "#fff");
+};
+
+function santa(x, y, t) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(1.5, 1.5);
+  oval(0, 27, 22, 6, "#0004");
+  oval(19, -4, 14, 17, "#8b5a2b"); // sack
+  limb(-7, 10, -8, 23, 10, "#b3121b"); limb(7, 10, 8, 23, 10, "#b3121b");
+  oval(-9, 26, 7, 4, "#111"); oval(9, 26, 7, 4, "#111");
+  limb(-14, -6, -23, 4 + Math.sin(t / 150) * 5, 9, "#c8161d"); limb(14, -6, 20, -12, 9, "#c8161d");
+  oval(0, 0, 18, 17, "#c8161d"); box(-17, 4, 34, 6, "#111"); round(-5, 3, 10, 8, 2, "#ffd21f"); box(-2, -15, 4, 18, "#fff");
+  oval(0, -23, 10, 10, "#e8b08a"); oval(0, -15, 12, 9, "#fff"); oval(-3, -24, 1.4, 1.4, "#111"); oval(3, -24, 1.4, 1.4, "#111"); oval(0, -21, 2.5, 2, "#d9806a");
+  ctx.fillStyle = "#c8161d"; ctx.beginPath(); ctx.moveTo(-11, -29); ctx.quadraticCurveTo(0, -50, 19, -34); ctx.lineTo(11, -29); ctx.fill();
+  round(-12, -32, 24, 6, 3, "#fff"); oval(19, -34, 4, 4, "#fff");
+  ctx.restore();
+}
+function elf(x, y, t, i) {
+  ctx.save(); ctx.translate(x, y + Math.sin(t / 100 + i) * 2);
+  limb(-4, 8, -6, 18, 5, "#c8161d"); limb(4, 8, 6, 18, 5, "#c8161d"); oval(-8, 20, 5, 3, "#2a6b2f"); oval(8, 20, 5, 3, "#2a6b2f");
+  limb(-8, -2, -15, -12, 4, "#1e8c3a"); limb(8, -2, 15, -12, 4, "#1e8c3a");
+  round(-9, -6, 18, 17, 6, "#1e8c3a"); box(-9, 4, 18, 3, "#c8161d");
+  for (const s of [-1, 1]) { ctx.fillStyle = "#e8b08a"; ctx.beginPath(); ctx.moveTo(s * 6, -17); ctx.lineTo(s * 15, -20); ctx.lineTo(s * 7, -10); ctx.fill(); }
+  oval(0, -13, 8, 8, "#e8b08a"); oval(-3, -13, 1.2, 1.2, "#111"); oval(3, -13, 1.2, 1.2, "#111");
+  ctx.fillStyle = "#1e8c3a"; ctx.beginPath(); ctx.moveTo(-9, -18); ctx.lineTo(10, -36); ctx.lineTo(9, -18); ctx.fill(); oval(10, -36, 3, 3, "#ffd21f");
+  ctx.restore();
+}
+function sleigh(x, y) {
+  ctx.fillStyle = "#9d1118"; ctx.beginPath(); ctx.moveTo(x - 80, y - 10); ctx.quadraticCurveTo(x - 70, y + 45, x, y + 42);
+  ctx.quadraticCurveTo(x + 80, y + 45, x + 92, y - 25); ctx.quadraticCurveTo(x + 40, y + 10, x - 80, y - 10); ctx.fill();
+  limb(x - 70, y + 56, x + 70, y + 56, 6, "#ffd21f"); limb(x + 70, y + 56, x + 96, y + 36, 6, "#ffd21f");
+  for (const dx of [-40, 40]) limb(x + dx, y + 40, x + dx, y + 56, 5, "#ffd21f");
+}
+// Krampus, the horned holiday troublemaker of old folklore
+function krampus(x, y, t) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(1.5, 1.5);
+  oval(0, 27, 20, 6, "#0004");
+  limb(-7, 8, -9, 23, 10, "#4a2f22"); limb(7, 8, 9, 23, 10, "#4a2f22"); oval(-10, 26, 6, 4, "#111"); oval(10, 26, 6, 4, "#111");
+  limb(-13, -6, -26, -2, 8, "#5c3a28"); limb(13, -6, 20, 10 + Math.sin(t / 150) * 3, 8, "#5c3a28");
+  oval(0, 0, 16, 17, "#5c3a28"); limb(-12, -8, 12, 12, 3, "#999");
+  for (const s of [-1, 1]) { limb(s * 7, -30, s * 16, -41, 5, "#d8cfb8"); limb(s * 16, -41, s * 11, -48, 4, "#d8cfb8"); }
+  oval(0, -23, 11, 11, "#6e4632"); oval(-4, -25, 2.2, 2.2, "#ffd21f"); oval(4, -25, 2.2, 2.2, "#ffd21f"); oval(0, -16, 5, 3, "#2a140e"); limb(0, -15, 1, -9, 4, "#c0392b");
+  ctx.restore();
+}
+function coach(x, y, angle) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(angle); ctx.scale(1.35, 1.35);
+  limb(-6, 8, -7, 24, 9, "#8d8468"); limb(6, 8, 7, 24, 9, "#8d8468"); oval(-8, 26, 6, 3.5, "#111"); oval(8, 26, 6, 3.5, "#111");
+  limb(-12, -7, -19, 6, 7, "#151515"); limb(12, -7, 20, 0, 7, "#151515");
+  round(-13, -13, 26, 24, 8, "#151515"); box(-13, -4, 26, 3, "#ffb612");
+  oval(0, -22, 10, 10, "#e0ac82"); round(-11, -34, 22, 10, 6, "#151515"); box(-11, -27, 22, 3, "#ffb612");
+  oval(-3, -21, 1.3, 1.3, "#111"); oval(3, -21, 1.3, 1.3, "#111");
+  ctx.restore();
+}
+function sandwich(x, y) {
+  round(x - 12, y - 9, 24, 7, 2, "#3a2012"); box(x - 12, y - 3, 24, 7, "#fff6dc"); round(x - 12, y + 3, 24, 7, 2, "#3a2012");
+}
+
+function steelersWin(t, c) {
+  const howard = (rosters.PIT?.list || []).find(p => named(p, "W.Howard"));
+  const foeSpots = Array.from({ length: 8 }, (_, i) => [220 + (i % 4) * 66, 520 + Math.floor(i / 4) * 80]);
+  if (c < 7) for (let i = 0; i < 8; i++)
+    player(man(70 + i * 70, 860 + (i % 2) * 60, false, i), { num: "", name: "" }, true, true, "towel", t);
+  const fly = c < 5.5 ? 0 : smooth((c - 5.5) / 2.2), rx = 130 * fly, ry = -640 * fly;
+  if (c > 4.8 && c < 8) sleigh(330 + rx, 590 + ry);
+  foeSpots.forEach(([x, y], i) => {
+    if (c < 3) return player(man(x, y, false, i), { num: "", name: "" }, false, false, "", t);
+    if (c >= 8) return;
+    const k = (c - 4) / 1.2; // elves hop into the sleigh, then ride away
+    elf(lerp(x, 290 + (i % 4) * 32, k) + rx, lerp(y, 572 + Math.floor(i / 4) * 14, k) + ry, t, i);
+  });
+  if (c < 8) santa(lerp(720, 470, (c - .4) / 2.2) + rx, 590 + ry, t);
+  if (c > 2.7 && c < 3.8) for (let i = 0; i < 30; i++) {
+    const r = (c - 2.7) * 90 + (i % 5) * 12;
+    oval(320 + Math.cos(i * 2.1) * r * 1.3, 560 + Math.sin(i * 2.1) * r, 5, 5, i % 2 ? "#fff" : "#ffd21f");
+  }
+  const a = t / 900, cx = CX + Math.cos(a) * 120, cy = 700 + Math.sin(a) * 150;
+  const together = smooth((c - 9) / 1.5);
+  const fans = rush(t, c, 6.8, i => {
+    const [x, y] = crowdSpot(i);
+    if (i >= 14) return [x, y];
+    const b = i / 14 * Math.PI * 2 + a * 2;
+    return [lerp(x, cx + Math.cos(b) * 62, together), lerp(y, cy + Math.sin(b) * 36, together)];
+  });
+  const lifted = c > 9;
+  fans.filter(f => !lifted || f[1] <= cy).forEach(f => fan(f[0], f[1], t, f[2], f[3]));
+  const hx = lifted ? lerp(CX, cx, together) : CX, hy = lifted ? lerp(900, cy - 50, together) + Math.sin(t / 130) * 7 : 900;
+  if (c > 6.8) { player(man(hx, hy, false, 3), { num: howard?.jersey || "18", name: "" }, true, false, "cheer", t); }
+  fans.filter(f => lifted && f[1] > cy).forEach(f => fan(f[0], f[1], t, f[2], f[3]));
+  if (c > 6.8) tag("WILL HOWARD", hx, hy - 62);
+}
+
+function steelersLose(t, c) {
+  const carry = smooth((c - 7) / 2.5), toss = clamp((c - 9.8) / 2, 0, 1);
+  let x = CX, y = lerp(700, 330, carry), angle = 0;
+  if (c > 7 && c < 9.8) y -= 45 + Math.sin(t / 110) * 8;
+  if (toss > 0) { // up and over the crossbar
+    y = 285 + (170 - 285) * toss - Math.sin(toss * Math.PI) * 120; x = CX + 40 * toss; angle = toss * Math.PI * 4;
+  }
+  if (c < 7) krampus(lerp(720, 415, (c - .4) / 2.4) + lerp(0, 250, (c - 5.2) / 1.5), 700, t);
+  const together = smooth((c - 6) / 1.2);
+  const fans = rush(t, c, 5, i => {
+    const [fx, fy] = crowdSpot(i);
+    if (i >= 14) return [fx, fy];
+    const b = i / 14 * Math.PI * 2, gy = lerp(700, 345, carry);
+    return [lerp(fx, CX + Math.cos(b) * 60, together), lerp(fy, gy + Math.sin(b) * 34, together)];
+  });
+  const behind = f => toss > 0 || f[1] <= lerp(700, 345, carry);
+  fans.filter(behind).forEach(f => fan(f[0], f[1], t, f[2], f[3]));
+  coach(x, y, angle);
+  const hand = c > 3.6;
+  if (c > 1) sandwich(hand ? x + 27 : lerp(720, 415, (c - .4) / 2.4) - 40, hand ? y : 698);
+  if (!toss || toss === 1) tag("MIKE McCARTHY", x, y + 40);
+  fans.filter(f => !behind(f)).forEach(f => fan(f[0], f[1], t, f[2], f[3]));
+}
+
 function frame(t) {
   const dt = Math.min(.05, (t - last) / 1000); last = t;
   const pose = react && Date.now() < react.until ? react.pose : S.pose;
@@ -362,6 +511,17 @@ function frame(t) {
     anim.called = true; banner = { text: anim.call, t };
   }
   field(t); sideCall(t);
+  if (!S.final) party = null;
+  else if (S.us !== S.them && !anim && !queue.length) {
+    if (!party || party.id !== S.id) party = { id: S.id, t };
+    const won = S.us > S.them;
+    (won ? steelersWin : steelersLose)(t, (t - party.t) / 1000);
+    round(644, 140, 72, 1080, 14, won ? "#ffb612" : "#a11");
+    ctx.save(); ctx.translate(680, 680); ctx.rotate(-Math.PI / 2);
+    text(won ? "STEELERS WIN" : (S.oppName || S.opp).toUpperCase() + " WIN", 0, 19, 56, won ? "#101010" : "#fff"); ctx.restore();
+    text(S.result, 360, 1262, 30, "#ffb612");
+    return requestAnimationFrame(frame);
+  }
   const usOff = anim ? anim.us : S.base !== "curtain", dir = usOff ? 1 : -1;
   const spot = clamp(anim ? anim.from : S.yard, 0, 100) * YD, end = clamp(anim ? anim.to : S.yard, 0, 100) * YD;
   const run = anim && anim.type !== "fg" && anim.type !== "punt" ? smooth((k - .55) / .45) : 0;
