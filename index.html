@@ -5,14 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<title>Gameday Live</title>
+<meta name="apple-mobile-web-app-title" content="NFL-Live-field-Fan">
+<title>NFL-Live-field-Fan</title>
 <style>
 html,body{margin:0;height:100%;background:#101010}
 body{box-sizing:border-box;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 canvas{flex:1;min-height:0;width:100%;object-fit:contain}
 nav{display:flex;justify-content:center;gap:8px}
 button{margin:6px 0;padding:9px 15px;font:bold 14px system-ui,sans-serif;background:#ffb612;color:#101010;border:0;border-radius:20px}
-nav{flex-wrap:wrap}
+nav{position:relative}
+#drop{position:absolute;bottom:100%;display:flex;flex-direction:column;min-width:200px;padding:4px 10px;background:#1f1f1f;border-radius:16px}
+#drop[hidden]{display:none}
 #pick{position:fixed;inset:0;background:#101010;color:#fff;display:flex;flex-direction:column;box-sizing:border-box;padding:calc(env(safe-area-inset-top) + 8px) 8px calc(env(safe-area-inset-bottom) + 4px);font-family:system-ui,sans-serif}
 #pick[hidden]{display:none}
 #pick h1{margin:0 0 6px;font-size:19px;text-align:center}
@@ -36,7 +39,7 @@ nav{flex-wrap:wrap}
 <div id="ball" hidden></div>
 </div>
 <canvas id="c" width="720" height="1340"></canvas>
-<nav><button id="replay">Watch last play</button><button id="demo">Watch demo</button><button id="change">Change team</button></nav>
+<nav><button id="menu" aria-expanded="false">Menu ▾</button><div id="drop" hidden><button id="replay">Watch last play</button><button id="demo">Watch demo</button><button id="change">Change team</button></div></nav>
 <script>
 const API = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/";
 const ctx = document.getElementById("c").getContext("2d");
@@ -66,6 +69,14 @@ const isFav = c => c.team.abbreviation === FAV;
 const rosters = {};
 let S = { opp: "", us: 0, them: 0, yard: 0, pose: "run", base: "ball", note: "Loading", play: "", result: "" };
 let anim = null, react = null, demo = null, timer, last = 0;
+const records = {};
+function loadRecord(a) {
+  if (!a || (records[a] && Date.now() - records[a].at < 3e5)) return;
+  const r = records[a] = { at: Date.now(), text: records[a]?.text || "" };
+  get(API + `teams/${a.toLowerCase()}`)
+    .then(d => { r.text = d.team.record?.items?.find(i => i.type === "total")?.summary || r.text; })
+    .catch(() => { r.at = 0; });
+}
 const logos = {};
 function logo(a) {
   if (!logos[a]) { logos[a] = new Image(); logos[a].src = `https://a.espncdn.com/i/teamlogos/nfl/500/${a.toLowerCase()}.png`; }
@@ -200,7 +211,8 @@ function apply(s) {
     lastItems = items;
   }
   S = s;
-  if (S.opp) { logo(S.opp); loadRoster(S.opp).catch(() => {}); }
+  loadRecord(FAV);
+  if (S.opp) { logo(S.opp); loadRoster(S.opp).catch(() => {}); loadRecord(S.opp); }
 }
 
 // Replays the latest play; if the page just opened, rebuild it from the play text
@@ -234,11 +246,11 @@ async function poll() {
   } catch (e) { if (demo !== null || team !== FAV) return; S = { ...S, note: "Can't reach scores, retrying" }; }
   timer = setTimeout(poll, S.live ? 10000 : 60000);
 }
-const OPENING = [["ball",25,0,0,"Kickoff"],["towel",100,7,0,"Passing Touchdown"],["fall",0,7,7,"Rushing Touchdown"],
-  ["ball",35,7,7,"Rush"],["curtain",80,7,7,"Punt"],["ball",40,7,7,"Punt"]];
-const DEMOS = [ // Steelers field goal wins, then the opponent's
-  [...OPENING, ["ball",72,7,7,"Rush"],["towel",72,10,7,"Field Goal Good"],["towel",105,10,7,"Final"]],
-  [...OPENING, ["curtain",70,7,7,"Kickoff"],["curtain",28,7,7,"Rush"],["fall",28,7,10,"Field Goal Good"],["fall",105,7,10,"Final"]]];
+const DEMOS = [ // your team wins the first run, the opponent wins the next
+  [["ball",25,0,0,"Kickoff"],["towel",100,7,0,"Passing Touchdown"],["curtain",70,7,0,"Kickoff"],["ball",35,7,0,"Punt"],
+   ["ball",72,7,0,"Rush"],["towel",72,10,0,"Field Goal Good"],["towel",105,10,0,"Final"]],
+  [["curtain",75,0,0,"Kickoff"],["fall",0,0,7,"Rushing Touchdown"],["ball",30,0,7,"Kickoff"],["curtain",75,0,7,"Punt"],
+   ["curtain",28,0,7,"Rush"],["fall",28,0,10,"Field Goal Good"],["fall",105,0,10,"Final"]]];
 let demoRun = 0;
 function step() {
   const plays = DEMOS[demoRun % 2];
@@ -251,7 +263,7 @@ function step() {
     note: final ? "Final" : "Demo", result: final ? (us > them ? look(FAV).name : foeName) + " win" : result,
     play: final ? "" : "Sample play, not a real game." });
   if (final) { demo = 0; demoRun++; }
-  timer = setTimeout(step, final ? 20000 : 7600);
+  timer = setTimeout(step, final ? 24000 : 7600);
 }
 document.getElementById("demo").onclick = e => {
   clearTimeout(timer); react = anim = banner = party = null; queue = []; lastItems = []; S.id = null;
@@ -375,14 +387,21 @@ function field(t) {
 }
 
 // Scoring calls run down the side of the field
+// Black or white, whichever reads better on a color
+const ink = h => [1, 3, 5].reduce((sum, i, n) => sum + parseInt(h.slice(i, i + 2), 16) * [.3, .59, .11][n], 0) > 140 ? "#101010" : "#fff";
 function sideCall(t) {
   const on = banner && t - banner.t < 3200;
-  const bad = on && banner.text === "NO GOOD";
   const flash = on && Math.floor((t - banner.t) / 220) % 2 === 0;
-  round(644, 140, 72, 1080, 14, !on ? "#1d1d1d" : bad ? "#a11" : flash ? "#ffb612" : "#fff");
+  let bg = "#1d1d1d", fg = "#ccc";
+  if (on) {
+    const k = banner.team && look(banner.team);
+    bg = banner.text === "NO GOOD" ? "#a11" : k ? (flash ? k.jersey : k.accent) : (flash ? "#ffb612" : "#fff");
+    fg = ink(bg);
+  }
+  round(644, 140, 72, 1080, 14, bg);
   const label = on ? banner.text : anim?.label && !anim.called ? anim.label : anim?.replay ? "REPLAY" : "";
   ctx.save(); ctx.translate(680, 680); ctx.rotate(-Math.PI / 2);
-  text(label, 0, on ? 19 : 11, on ? 56 : 30, !on ? "#ccc" : bad ? "#fff" : "#101010");
+  text(label, 0, on ? 19 : 11, on ? 56 : 30, fg);
   ctx.restore();
 }
 
@@ -500,11 +519,46 @@ function starQB() {
   return p ? { name: p.displayName || p.fullName, num: p.jersey || "" } : { name: "Quarterback", num: "" };
 }
 
+// Our own fuzzy mascot, dressed in each team's colors
+function mascot(x, y, team, angle, reach, dizzy, t) {
+  const k = kit(team), fur = look(team).accent;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(angle); ctx.scale(2.1, 2.1);
+  limb(-7, 9, -9, 23, 10, fur); limb(7, 9, 9, 23, 10, fur); oval(-11, 26, 9, 5, "#222"); oval(11, 26, 9, 5, "#222");
+  const dir = team === FAV ? 1 : -1; // your mascot stands on the left
+  limb(-dir * 12, -4, -dir * 22, 6, 8, fur); oval(-dir * 22, 6, 6, 6, "#f4f4f4");
+  limb(dir * 12, -4, dir * (20 + reach * 26), -6, 8, fur); oval(dir * (22 + reach * 28), -6, 8 + reach * 3, 8 + reach * 3, "#d32f2f");
+  round(-15, -10, 30, 26, 11, k.jersey); text(team, 0, 9, 12, k.num);
+  oval(-13, -38, 6, 8, fur, -.5); oval(13, -38, 6, 8, fur, .5);
+  oval(0, -26, 18, 17, fur); oval(0, -21, 11, 9, "#f7e3c4"); oval(0, -24, 4, 3, "#222");
+  for (const e of [-6, 6]) {
+    oval(e, -31, 4.5, 5, "#fff");
+    if (dizzy) { limb(e - 2.5, -33, e + 2.5, -28, 1.6, "#111"); limb(e + 2.5, -33, e - 2.5, -28, 1.6, "#111"); }
+    else oval(e, -30, 2, 2.4, "#111");
+  }
+  limb(-5, -17, 5, -17, 1.8, "#7a2a1a");
+  ctx.restore();
+}
+function fight(t, c, won) {
+  const winner = won ? FAV : S.opp, loser = won ? S.opp : FAV;
+  const side = winner === FAV ? -1 : 1, walk = smooth(c / 1.4);
+  const reach = smooth((c - 1.7) / .25) - smooth((c - 2.6) / .4), hit = clamp((c - 1.95) / 1.1, 0, 1);
+  const lx = lerp(CX - side * 420, CX - side * 70, c / 1.4) - side * 150 * hit;
+  mascot(CX + side * (420 - 350 * walk), 680, winner, 0, reach, false, t);
+  mascot(lx, 680 - Math.sin(hit * Math.PI) * 230 + hit * 40, loser, -side * (hit < 1 ? hit * Math.PI * 4 : 1.45), 0, hit > 0, t);
+  if (c > 1.95 && c < 2.6) {
+    ctx.fillStyle = "#ffe100"; ctx.beginPath();
+    for (let i = 0; i < 20; i++) { const r = i % 2 ? 40 : 82, q = i * Math.PI / 10; ctx.lineTo(CX - side * 15 + Math.cos(q) * r, 640 + Math.sin(q) * r); }
+    ctx.fill(); text("POW!", CX - side * 15, 652, 36, "#b71c1c");
+  }
+  if (hit === 1) for (let i = 0; i < 4; i++)
+    text("★", lx + Math.cos(t / 200 + i * 1.57) * 50, 650 + Math.sin(t / 200 + i * 1.57) * 18, 26, "#ffe100");
+}
+
 function winScene(t, c) {
   const qb = starQB(), blank = { num: "", name: "" };
   const foeSpots = Array.from({ length: 8 }, (_, i) => [220 + (i % 4) * 66, 520 + Math.floor(i / 4) * 80]);
   if (c < 7) for (let i = 0; i < 8; i++)
-    player(man(70 + i * 70, 860 + (i % 2) * 60, false, i), blank, true, true, "towel", t);
+    player(man(70 + i * 70, 860 + (i % 2) * 60, false, i), blank, true, true, FAV === "PIT" ? "towel" : "cheer", t);
   const fly = c < 5.5 ? 0 : smooth((c - 5.5) / 2.2), rx = 130 * fly, ry = -640 * fly;
   if (c > 4.8 && c < 8) sleigh(330 + rx, 590 + ry);
   foeSpots.forEach(([x, y], i) => {
@@ -571,20 +625,20 @@ function hole(x, y, grow) {
 const HOLES = [[150, 420], [470, 520], [250, 640], [130, 860], [480, 900], [330, 1010], [400, 380]];
 
 function loseScene(t, c) {
-  const name = rosters[FAV]?.coach || "Head Coach", treat = FAV === "PIT";
-  const exit = smooth((c - (treat ? 4.8 : 3.4)) / 2.2); // Krampus hauls the coach away
+  const name = rosters.PIT?.coach || "Mike McCarthy", treat = FAV === "PIT";
+  const exit = smooth((c - 4.8) / 2.2); // Steelers only: Krampus hauls the coach away
   const car0 = 10.5, s = Math.max(0, c - car0) * 2.1 + 1.2;
   if (c > car0) skids(s, 1.2);
   HOLES.forEach(([x, y], i) => {
     const grow = smooth((c - 7 - i * .55) / 1.2);
     if (grow) hole(x, y, grow);
   });
-  const kx = lerp(720, 410, (c - .4) / 2.4) + exit * 330, grabbed = c > (treat ? 4.8 : 3.4);
-  if (exit < 1) {
+  const kx = lerp(720, 410, (c - .4) / 2.4) + exit * 330, grabbed = c > 4.8;
+  if (treat && exit < 1) {
     krampus(kx, 700, t);
     const cx = grabbed ? kx + 6 : CX, cy = grabbed ? 650 + Math.sin(t / 90) * 4 : 700;
     coach(cx, cy, grabbed ? 1.25 + Math.sin(t / 110) * .2 : 0);
-    if (treat && c > 1) {
+    if (c > 1) {
       const handed = c > 3.6;
       sandwich(handed ? cx + (grabbed ? 12 : 27) : kx - 40, handed ? cy + (grabbed ? 30 : 0) : 698);
     }
@@ -614,8 +668,9 @@ function frame(t) {
   const dt = Math.min(.05, (t - last) / 1000); last = t;
   const pose = react && Date.now() < react.until ? react.pose : S.pose;
   box(0, 0, 720, 1340, "#101010");
-  const show = (a, x) => { const i = a && logo(a); if (i && i.complete && i.naturalWidth) ctx.drawImage(i, x, 20, 90, 90); };
-  show(FAV, 14); show(S.opp, 616);
+  const show = (a, x) => { const i = a && logo(a); if (i && i.complete && i.naturalWidth) ctx.drawImage(i, x, 14, 86, 86); };
+  show(FAV, 16); show(S.opp, 618);
+  text(records[FAV]?.text || "", 59, 126, 22, "#fff"); text(records[S.opp]?.text || "", 661, 126, 22, "#fff");
   text(S.us, 160, 88, 60, "#ffb612"); text(S.them, 560, 88, 60, "#fff");
   text(S.live ? S.clock : S.note, 360, 62, S.live ? 34 : 26, "#fff");
   if (S.live) text(S.note, 360, 106, 22, "#ffb612");
@@ -626,19 +681,24 @@ function frame(t) {
   let k = anim ? (t - anim.t) / 3500 : 1;
   if (anim?.flag && !anim.flagged && k > .35) { anim.flagged = true; banner = { text: "FLAG", t }; }
   if (anim?.call && !anim.called && k > (anim.type === "fg" ? .78 : .7)) {
-    anim.called = true; banner = { text: anim.call, t };
+    anim.called = true; banner = { text: anim.call, t, team: anim.us ? FAV : S.opp };
   }
   const ending = S.final && S.us !== S.them && !anim && !queue.length;
   if (!S.final) party = null;
   if (ending && (!party || party.id !== S.id)) party = { id: S.id, t };
-  wreck = ending && S.us < S.them ? smooth(((t - party.t) / 1000 - 8) / 1.6) : 0;
+  const since = ending ? (t - party.t) / 1000 : 0, FIGHT = 4;
+  // Without the Steelers' coach scene, the angry crowd arrives right after the fight
+  const sceneTime = since - FIGHT + (S.us < S.them && FAV !== "PIT" ? 4.5 : 0);
+  wreck = ending && S.us < S.them && since >= FIGHT ? smooth((sceneTime - 8) / 1.6) : 0;
   field(t); sideCall(t);
   if (ending) {
     const won = S.us > S.them;
-    (won ? winScene : loseScene)(t, (t - party.t) / 1000);
-    round(644, 140, 72, 1080, 14, won ? "#ffb612" : "#a11");
+    if (since < FIGHT) fight(t, since, won);
+    else (won ? winScene : loseScene)(t, sceneTime);
+    const champ = look(won ? FAV : S.opp);
+    round(644, 140, 72, 1080, 14, champ.jersey);
     ctx.save(); ctx.translate(680, 680); ctx.rotate(-Math.PI / 2);
-    text((won ? look(FAV).name : S.oppName || look(S.opp).name).toUpperCase() + " WIN", 0, 19, 56, won ? "#101010" : "#fff"); ctx.restore();
+    text((won ? look(FAV).name : S.oppName || champ.name).toUpperCase() + " WIN", 0, 19, 56, ink(champ.jersey)); ctx.restore();
     text(S.result, 360, 1262, 30, "#ffb612");
     return requestAnimationFrame(frame);
   }
@@ -724,7 +784,7 @@ function frame(t) {
   [...o.map((m, i) => [m, off[i], usOff, dir > 0, i === 7 || i >= 9]), ...d.map((m, i) => [m, def[i], !usOff, dir < 0])]
     .sort((a, b) => a[0].y - b[0].y)
     .forEach(([m, who, us, back, label]) => player(m, who, us, back,
-      scorer === null || anim ? "" : us ? (scorer ? "towel" : "fall") : (scorer ? "fall" : "cheer"), t, label));
+      scorer === null || anim ? "" : us === scorer ? ((us ? FAV : S.opp) === "PIT" ? "towel" : "cheer") : us ? "fall" : (scorer ? "fall" : ""), t, label));
   // The referee trails the play and throws the flag on penalties
   const [, refY] = at(los - dir * 60, 0);
   ref.y += (clamp(refY, 190, 1160) - ref.y) * (1 - Math.exp(-4 * dt)); ref.x = 575;
@@ -787,6 +847,9 @@ for (const [abbr, team] of Object.entries(TEAMS).sort((a, b) => a[1].name.locale
   $("grid").append(b);
 }
 $("change").onclick = openPicker;
+const showMenu = open => { $("drop").hidden = !open; $("menu").setAttribute("aria-expanded", open); };
+$("menu").onclick = e => { e.stopPropagation(); showMenu($("drop").hidden); };
+document.addEventListener("click", e => { if (e.target.textContent !== "No play yet") showMenu(false); });
 
 // Keep the screen on while watching, where the browser allows it
 const awake = () => navigator.wakeLock?.request("screen").catch(() => {});
